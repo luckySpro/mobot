@@ -42,6 +42,7 @@ async function signOut() {
       <div class="f">额度计量和充值会在下一个版本接入</div>
     </div>
     <nav class="nav">
+      <RouterLink :to="{ name: 'discover' }" active-class="on"><Icon name="compass" /><span>发现</span></RouterLink>
       <button v-for="x in later" :key="x.label" @click="soon(x.label)"><Icon :name="x.icon" /><span>{{ x.label }}</span><span class="meta">即将上线</span></button>
       <template v-if="isAdmin">
         <hr>

@@ -34,9 +34,9 @@ Rust（Axum、SeaORM + SQLite、apalis、Rig）· Tauri 2 · Vue 3 + Vite · Age
 
 真实服务（`target/release/mobot`）+ 演示账号，由 `node tools/app-shot.js http://127.0.0.1:8080 docs/screenshots/app` 生成。
 
-| 会话首页（深色，手机） | 抽屉（深色，手机） |
+| 登录（深色，手机） | 抽屉（深色，手机） |
 | --- | --- |
-| ![](docs/screenshots/app/home-dark-mobile.png) | ![](docs/screenshots/app/drawer-dark-mobile.png) |
+| ![](docs/screenshots/app/login-dark-mobile.png) | ![](docs/screenshots/app/drawer-dark-mobile.png) |
 | 设置中心，有一项未保存（深色，电脑） | 用户管理（浅色，电脑） |
 | ![](docs/screenshots/app/settings-dark-desktop.png) | ![](docs/screenshots/app/users-light-desktop.png) |
 
