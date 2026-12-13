@@ -23,7 +23,7 @@ const base = process.argv[2], out = process.argv[3];
     await p.fill('input[type=password]', 'demo-pass-123');
     await p.click('button.pri');
     await p.waitForURL(base + '/');
-    await p.waitForSelector('.convs');
+    await p.waitForSelector('.hello');
     await shot('home');
     await p.click('button.me');
     await p.waitForSelector('.drawer');
