@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 用法：scripts/checkpoint.sh "<阶段>" "<完成了什么>" "<下一步>"
-# 追加进度 → 提交全部改动 → 推送（失败重试 3 次）→ 核对远端分支已指向新提交。
+# 快速检查 → 追加进度 → 提交全部改动 → 推送（失败重试 3 次）→ 核对远端分支已指向新提交。
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -13,9 +13,10 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
 branch="$(git rev-parse --abbrev-ref HEAD)"
-if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
-  echo "拒绝在 $branch 上运行：请切到开发分支（如 v1）。" >&2
-  exit 1
+# D17：直接在 main 上开发。推送前先跑快速检查，失败则不提交。
+if [ -f Cargo.toml ]; then
+  cargo fmt --all --check
+  cargo clippy --locked --workspace --all-targets -- -D warnings
 fi
 
 progress="docs/v1/PROGRESS.md"

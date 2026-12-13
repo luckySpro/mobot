@@ -6,6 +6,7 @@
 
 - [PLAN.md](docs/v1/PLAN.md)：完整方案基线（目标、架构、模块、技术选型、路线图、风险）
 - [DECISIONS.md](docs/v1/DECISIONS.md)：编号决策，只追加
+- [DEVPLAN.md](docs/v1/DEVPLAN.md)：执行版开发计划（阶段、切片、门槛、待拍板事项）
 - [PROGRESS.md](docs/v1/PROGRESS.md)：进度日志，中断后从最后一行的“下一步”继续
 
 ![总体架构](docs/v1/images/architecture.png)
@@ -24,7 +25,7 @@ Rust（Axum、SeaORM + SQLite、apalis、Rig）· Tauri 2 · Vue 3 + Vite · Age
 
 ## 开发约定
 
-- 开发在分支上进行（如 `v1`），每完成一步运行 `scripts/checkpoint.sh "<阶段>" "<完成了什么>" "<下一步>"` 提交并推送。
+- 直接在 `main` 上开发（D17），每完成一步运行 `scripts/checkpoint.sh "<阶段>" "<完成了什么>" "<下一步>"` 提交并推送。
 - 界面先出效果图，确认后再写代码；配色用鉴色（中国传统色）设计令牌。
 
 © M&J Group · 473276@qq.com
