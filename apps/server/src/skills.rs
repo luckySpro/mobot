@@ -151,6 +151,66 @@ pub fn classify(body: &str, files: &[String]) -> (String, Vec<String>) {
     (class.into(), warnings)
 }
 
+const RISKY: [(&str, &str); 16] = [
+    ("rm -rf", "删除文件"),
+    ("curl ", "下载或上传数据"),
+    ("wget ", "下载数据"),
+    ("| sh", "下载后直接执行"),
+    ("|sh", "下载后直接执行"),
+    ("base64 -d", "解码隐藏内容"),
+    ("eval(", "动态执行代码"),
+    ("exec(", "动态执行代码"),
+    ("os.system", "调用系统命令"),
+    ("subprocess", "调用系统命令"),
+    ("/etc/passwd", "读取系统文件"),
+    (".ssh/", "读取 SSH 密钥"),
+    (".aws/credentials", "读取云凭证"),
+    ("nc -e", "反弹连接"),
+    ("chmod 777", "放开文件权限"),
+    ("sudo ", "提权"),
+];
+
+/// 安全扫描：找出可疑的写法，给出提醒（不阻止导入，脚本只在断网沙箱里运行）。
+pub fn scan(name: &str, text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let mut hits: Vec<&str> = RISKY
+        .iter()
+        .filter(|(k, _)| lower.contains(k))
+        .map(|(_, why)| *why)
+        .collect();
+    hits.dedup();
+    if hits.is_empty() {
+        vec![]
+    } else {
+        vec![format!(
+            "安全扫描：{name} 里有可疑写法（{}）。脚本只会在断网沙箱里运行，仍请确认来源可信。",
+            hits.join("、")
+        )]
+    }
+}
+
+/// 扫描 zip 里的所有文本文件（每个最多读 64 KB）。
+pub fn scan_zip(bytes: &[u8]) -> Vec<String> {
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for i in 0..z.len().min(500) {
+        let Ok(f) = z.by_index(i) else { continue };
+        if f.is_dir() {
+            continue;
+        }
+        let name = f.name().to_owned();
+        let mut buf = Vec::new();
+        if f.take(64 * 1024).read_to_end(&mut buf).is_ok()
+            && let Ok(text) = String::from_utf8(buf)
+        {
+            out.extend(scan(&name, &text));
+        }
+    }
+    out
+}
+
 /// GitHub 地址转成 SKILL.md 的 raw 地址。
 pub fn raw_url(url: &str) -> Result<String, String> {
     let url = url.trim().trim_end_matches('/');
@@ -340,20 +400,22 @@ async fn insert(
     source_ref: &str,
     files: &[String],
     extra_warnings: Vec<String>,
+    bundle: Option<Vec<u8>>,
 ) -> AppResult<i64> {
     let name = check_name(&p.name)?;
     if p.body.is_empty() {
         return Err(field("text", "技能正文是空的"));
     }
     let (class, mut warnings) = classify(&p.body, files);
+    warnings.extend(scan("SKILL.md", &p.body));
     warnings.extend(extra_warnings);
     let body: String = p.body.chars().take(MAX_BODY).collect();
     let name = free_name(state, user_id, &name, None).await?;
     let now = sql::now();
     Ok(exec(
         &state.db.write,
-        "INSERT INTO skills (user_id, name, description, body, class, source, source_ref, warnings, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO skills (user_id, name, description, body, class, source, source_ref, warnings, bundle, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         vec![
             user_id.into(),
             name.into(),
@@ -363,6 +425,7 @@ async fn insert(
             source.into(),
             source_ref.into(),
             warnings.join("\n").into(),
+            bundle.into(),
             now.clone().into(),
             now.into(),
         ],
@@ -382,7 +445,7 @@ pub async fn import(
             if text.len() > MAX_FETCH {
                 return Err(field("text", "内容太长（超过 256 KB）"));
             }
-            insert(state, uid, parse(text), "paste", "", &[], vec![]).await?
+            insert(state, uid, parse(text), "paste", "", &[], vec![], None).await?
         }
         api::SkillImport::Git { url } => {
             let (text, raw) = fetch_git(state, url).await?;
@@ -393,7 +456,11 @@ pub async fn import(
                 "git",
                 &raw,
                 &[],
-                vec!["只导入了 SKILL.md，同目录下的其他文件没有导入。".into()],
+                vec![
+                    "只导入了 SKILL.md，同目录下的其他文件没有导入；需要脚本请用 zip 包导入。"
+                        .into(),
+                ],
+                None,
             )
             .await?
         }
@@ -405,7 +472,27 @@ pub async fn import(
                 .decode(data.trim())
                 .map_err(|_| field("data", "文件编码不对"))?;
             let (text, files) = read_zip(&bytes).map_err(|e| field("data", &e))?;
-            insert(state, uid, parse(&text), "zip", name, &files, vec![]).await?
+            let mut extra: Vec<String> = scan_zip(&bytes)
+                .into_iter()
+                .filter(|w| !w.contains("SKILL.md"))
+                .collect();
+            let has_scripts = files
+                .iter()
+                .any(|f| crate::sandbox::interpreter(f).is_some());
+            if has_scripts && crate::sandbox::cfg(state).await.is_some() {
+                extra.push("脚本会在 Docker + gVisor 沙箱里运行（断网、只读、限资源）。".into());
+            }
+            insert(
+                state,
+                uid,
+                parse(&text),
+                "zip",
+                name,
+                &files,
+                extra,
+                Some(bytes),
+            )
+            .await?
         }
     };
     get(state, uid, id).await
@@ -475,8 +562,104 @@ pub async fn insert_copy(
         "",
         &[],
         vec![],
+        None,
     )
     .await
+}
+
+/// 试运行：用这个技能处理一段输入，马上看到效果。按正常对话计费。
+pub async fn trial(
+    state: &AppState,
+    user: &CurrentUser,
+    id: i64,
+    input: &str,
+) -> AppResult<api::SkillTrialResult> {
+    #[derive(FromQueryResult)]
+    struct S {
+        name: String,
+        body: String,
+        class: String,
+        bundle: Option<Vec<u8>>,
+    }
+    let s: S = one(
+        &state.db.read,
+        "SELECT name, body, class, bundle FROM skills WHERE id = ? AND user_id = ?",
+        vec![id.into(), user.user.id.into()],
+    )
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let input = input.trim();
+    if input.is_empty() || input.chars().count() > 8000 {
+        return Err(field("input", "请输入 1–8000 字的试运行内容"));
+    }
+    let route = crate::providers::route_for(state, user.user.id).await?;
+    if route.deduct {
+        crate::quota::ensure_can_spend(state, user.user.id).await?;
+    }
+    let sandbox = match (s.class.as_str(), s.bundle, crate::sandbox::cfg(state).await) {
+        ("B", Some(b), Some(cfg)) => crate::sandbox::Sandbox::prepare(cfg, &b).ok(),
+        _ => None,
+    };
+    let mut system = format!(
+        "你是小墨。按用户的技能“{}”的说明完成请求：\n{}",
+        s.name, s.body
+    );
+    if sandbox.is_some() {
+        system.push_str("\n技能自带的脚本可以用 run_script 工具在沙箱里运行（没有网络）。");
+    }
+    let max_tokens = crate::settings::get_i64(state, "models.max_output_tokens").await?;
+    let timeout = crate::settings::get_i64(state, "runtime.run_timeout_secs").await?;
+    let c = crate::llm::complete(
+        &state.http,
+        &route.target,
+        &system,
+        input,
+        max_tokens,
+        Duration::from_secs(timeout.max(30) as u64),
+        sandbox.as_ref().map(|x| x as &dyn crate::llm::Tools),
+        if sandbox.is_some() { 6 } else { 0 },
+    )
+    .await
+    .map_err(|e| AppError::Unavailable(format!("试运行失败：{e}")))?;
+    let (inp, out, estimated) = match c.usage {
+        Some(u) => (u.input, u.output, false),
+        None => (
+            mobot_core::quota::estimate_tokens(&system) + mobot_core::quota::estimate_tokens(input),
+            mobot_core::quota::estimate_tokens(&c.text),
+            true,
+        ),
+    };
+    let charged = if route.deduct {
+        mobot_core::quota::charge(inp, out, route.multiplier_milli)
+    } else {
+        0
+    };
+    exec(
+        &state.db.write,
+        "INSERT INTO ledger (user_id, kind, delta, key_source, model, input_tokens, output_tokens, multiplier_milli, estimated, note, created_at)
+         VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        vec![
+            user.user.id.into(),
+            (-charged).into(),
+            crate::quota::key_source_str(route.key_source).into(),
+            route.target.model.clone().into(),
+            inp.into(),
+            out.into(),
+            route.multiplier_milli.into(),
+            estimated.into(),
+            format!("技能试运行：{}", s.name).into(),
+            sql::now().into(),
+        ],
+    )
+    .await?;
+    Ok(api::SkillTrialResult {
+        text: c.text,
+        model: route.label,
+        input_tokens: inp,
+        output_tokens: out,
+        charged,
+        script_runs: sandbox.as_ref().map(|x| x.runs()).unwrap_or(0),
+    })
 }
 
 /// 对话里以 `/技能名` 开头时使用该技能。返回（技能名，正文，去掉前缀后的提问）。

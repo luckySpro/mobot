@@ -308,8 +308,9 @@ pub async fn subscribe(
     }
     let last: Option<Last> = one(
         &state.db.read,
-        "SELECT id, content, model FROM runs WHERE task_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1",
-        vec![r.task_id.into()],
+        "SELECT id, content, model FROM runs WHERE task_id = ? AND status = 'done'
+         ORDER BY (id = (SELECT current_run_id FROM tasks WHERE id = ?)) DESC, id DESC LIMIT 1",
+        vec![r.task_id.into(), r.task_id.into()],
     )
     .await?;
     if let Some(l) = last {

@@ -217,3 +217,70 @@ pub async fn usage_overview(
 pub async fn model_options(State(s): S, _u: CurrentUser) -> AppResult<Json<Vec<api::ModelOption>>> {
     Ok(Json(crate::providers::options(&s).await?))
 }
+
+pub async fn revise_run(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::ReviseRequest>,
+) -> AppResult<(StatusCode, Json<api::Run>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(tasks::revise(&s, &u, id, &i.instruction, i.model_id).await?),
+    ))
+}
+
+pub async fn restore_run(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    tasks::restore(&s, &u, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn trial_skill(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::SkillTrialRequest>,
+) -> AppResult<Json<api::SkillTrialResult>> {
+    Ok(Json(skills::trial(&s, &u, id, &i.input).await?))
+}
+
+pub async fn list_policies(State(s): S, _a: AdminUser) -> AppResult<Json<Vec<api::SitePolicy>>> {
+    Ok(Json(egress::list_policies(&s).await?))
+}
+
+pub async fn create_policy(
+    State(s): S,
+    _a: AdminUser,
+    Json(i): Json<api::SitePolicyInput>,
+) -> AppResult<(StatusCode, Json<api::SitePolicy>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(egress::save_policy(&s, None, &i).await?),
+    ))
+}
+
+pub async fn update_policy(
+    State(s): S,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::SitePolicyInput>,
+) -> AppResult<Json<api::SitePolicy>> {
+    Ok(Json(egress::save_policy(&s, Some(id), &i).await?))
+}
+
+pub async fn delete_policy(
+    State(s): S,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    egress::delete_policy(&s, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn sandbox_check(State(s): S, _a: AdminUser) -> AppResult<Json<api::SandboxCheck>> {
+    Ok(Json(crate::sandbox::check(&s).await))
+}

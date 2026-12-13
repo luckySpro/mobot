@@ -116,6 +116,18 @@ pub fn app(state: AppState) -> Router {
         .route("/egress-log", get(work::egress_log))
         .route("/admin/usage-overview", get(work::usage_overview))
         .route("/models", get(work::model_options))
+        .route("/runs/{id}/revise", post(work::revise_run))
+        .route("/runs/{id}/restore", post(work::restore_run))
+        .route("/skills/{id}/trial", post(work::trial_skill))
+        .route(
+            "/admin/site-policies",
+            get(work::list_policies).post(work::create_policy),
+        )
+        .route(
+            "/admin/site-policies/{id}",
+            put(work::update_policy).delete(work::delete_policy),
+        )
+        .route("/admin/sandbox/check", post(work::sandbox_check))
         .fallback(|| async { AppError::NotFound });
 
     Router::new()

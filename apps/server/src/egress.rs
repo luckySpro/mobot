@@ -151,18 +151,206 @@ pub struct Fetcher {
     pub used: AtomicU32,
     /// 共享运行的结果会发给别人，不注入分享者的私人凭证。
     pub inject_credentials: bool,
+    /// 谁为这次运行付费：每次联网前检查，额度用完就停，透支不超过一轮。
+    pub payers: Vec<i64>,
+    pub deduct: bool,
+    /// 可在地址里引用的凭证名（只给名字，不给值）。
+    pub cred_names: Vec<String>,
+    /// 本次替换进地址的明文，写访问记录前遮住。
+    pub secrets: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+/// 百分号编码（RFC 3986 非保留字符之外都编码），用于把凭证放进地址。
+pub fn pct(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// 找出地址里的 `{{cred:名称}}` 占位符。
+pub fn placeholders(raw: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut rest = raw;
+    while let Some(i) = rest.find("{{cred:") {
+        let after = &rest[i + 7..];
+        match after.find("}}") {
+            Some(j) => {
+                let name = after[..j].trim().to_owned();
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+                rest = &after[j + 2..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// 站点级别：block / public / auth。按最长后缀匹配站点策略表，没有则用默认级别。
+pub async fn site_level(state: &AppState, host: &str) -> String {
+    #[derive(FromQueryResult)]
+    struct P {
+        domain: String,
+        level: String,
+    }
+    let ps: Vec<P> = all(
+        &state.db.read,
+        "SELECT domain, level FROM site_policies",
+        vec![],
+    )
+    .await
+    .unwrap_or_default();
+    ps.into_iter()
+        .filter(|p| host_matches(host, &p.domain))
+        .max_by_key(|p| p.domain.len())
+        .map(|p| p.level)
+        .unwrap_or(
+            settings::get_string(state, "egress.default_level")
+                .await
+                .unwrap_or_else(|_| "auth".into()),
+        )
+}
+
+impl Fetcher {
+    pub fn new(
+        state: &AppState,
+        user_id: i64,
+        run_id: Option<i64>,
+        max: u32,
+        inject_credentials: bool,
+    ) -> Self {
+        Fetcher {
+            state: state.clone(),
+            user_id,
+            run_id,
+            max,
+            used: AtomicU32::new(0),
+            inject_credentials,
+            payers: vec![],
+            deduct: false,
+            cred_names: vec![],
+            secrets: std::sync::Mutex::new(vec![]),
+        }
+    }
+
+    /// 预先读出可用的凭证名，写进工具说明。
+    pub async fn load_names(&mut self) {
+        if !self.inject_credentials {
+            return;
+        }
+        #[derive(FromQueryResult)]
+        struct N {
+            name: String,
+        }
+        let ns: Vec<N> = all(
+            &self.state.db.read,
+            "SELECT name FROM credentials WHERE user_id = ? ORDER BY name",
+            vec![self.user_id.into()],
+        )
+        .await
+        .unwrap_or_default();
+        self.cred_names = ns.into_iter().map(|n| n.name).collect();
+    }
+
+    fn mask(&self, s: &str) -> String {
+        let mut s = s.to_owned();
+        if let Ok(list) = self.secrets.lock() {
+            for (name, v) in list.iter() {
+                if !v.is_empty() {
+                    s = s.replace(v.as_str(), &format!("{{{{cred:{name}}}}}"));
+                }
+            }
+        }
+        s
+    }
+
+    async fn budget_ok(&self) -> bool {
+        if !self.deduct || self.payers.is_empty() {
+            return true;
+        }
+        for p in &self.payers {
+            if crate::quota::ensure_can_spend(&self.state, *p)
+                .await
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 把 `{{cred:名称}}` 换成明文；只允许用在凭证登记的域名上，且站点允许带凭证。
+    async fn substitute(&self, raw: &str) -> Result<String, String> {
+        let names = placeholders(raw);
+        if names.is_empty() {
+            return Ok(raw.to_owned());
+        }
+        if !self.inject_credentials {
+            return Err("共享运行不能使用私人凭证".into());
+        }
+        let mut probe = raw.to_owned();
+        for n in &names {
+            probe = probe.replace(&format!("{{{{cred:{n}}}}}"), "x");
+        }
+        let host = reqwest::Url::parse(probe.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .ok_or("地址格式不对")?;
+        if site_level(&self.state, &host).await != "auth" {
+            return Err(format!("站点策略不允许在 {host} 上使用凭证"));
+        }
+        let mut out = raw.to_owned();
+        for n in names {
+            let c: Option<Cred> = crate::sql::one(
+                &self.state.db.read,
+                "SELECT name, domain, header_name, value FROM credentials WHERE user_id = ? AND name = ?",
+                vec![self.user_id.into(), n.clone().into()],
+            )
+            .await
+            .ok()
+            .flatten();
+            let c = c.ok_or_else(|| format!("没有名为“{n}”的凭证"))?;
+            if !host_matches(&host, &c.domain) {
+                return Err(format!("凭证“{n}”只能用于 {}", c.domain));
+            }
+            let v = self
+                .state
+                .crypto
+                .decrypt(&c.value)
+                .map_err(|_| "凭证无法解密".to_string())?;
+            let enc = pct(&v);
+            if let Ok(mut list) = self.secrets.lock() {
+                list.push((n.clone(), enc.clone()));
+                list.push((n.clone(), v.clone()));
+            }
+            out = out.replace(&format!("{{{{cred:{n}}}}}"), &enc);
+        }
+        Ok(out)
+    }
 }
 
 impl Fetcher {
     async fn audit(
         &self,
-        url: &str,
+        url_raw: &str,
         status: Option<u16>,
         cred: Option<&str>,
         blocked: bool,
         reason: Option<&str>,
         bytes: Option<usize>,
     ) {
+        let url = &self.mask(url_raw);
         let _ = exec(
             &self.state.db.write,
             "INSERT INTO egress_audit (user_id, run_id, url, status, credential, blocked, reason, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -195,6 +383,9 @@ impl Fetcher {
         if !allowed(host, &list) {
             return Err(format!("{host} 不在联网白名单里"));
         }
+        if site_level(&self.state, host).await == "block" {
+            return Err(format!("{host} 被站点策略禁止访问"));
+        }
         let port = url.port_or_known_default().unwrap_or(443);
         let host_owned = host
             .trim_start_matches('[')
@@ -215,7 +406,7 @@ impl Fetcher {
     }
 
     async fn credential_for(&self, host: &str) -> Option<Cred> {
-        if !self.inject_credentials {
+        if !self.inject_credentials || site_level(&self.state, host).await != "auth" {
             return None;
         }
         let creds: Vec<Cred> = all(
@@ -240,7 +431,17 @@ impl Fetcher {
                 self.max
             );
         }
-        let mut url = match reqwest::Url::parse(raw.trim()) {
+        if !self.budget_ok().await {
+            return "额度已用完，本次不再联网，请根据已有信息作答。".into();
+        }
+        let real = match self.substitute(raw).await {
+            Ok(r) => r,
+            Err(reason) => {
+                self.audit(raw, None, None, true, Some(&reason), None).await;
+                return format!("没有访问：{reason}");
+            }
+        };
+        let mut url = match reqwest::Url::parse(real.trim()) {
             Ok(u) => u,
             Err(_) => return "地址格式不对".into(),
         };
@@ -372,7 +573,18 @@ impl Tools for Fetcher {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: "fetch_url",
-            description: "用 GET 抓取一个网页或接口，返回纯文本（HTML 会转成文字，最长约 2 万字）。需要登录的网站，服务端会自动带上用户保存的凭证。",
+            description: {
+                let mut d = String::from(
+                    "用 GET 抓取一个网页或接口，返回纯文本（HTML 会转成文字，最长约 2 万字）。需要登录的网站，服务端会自动带上用户保存的凭证。",
+                );
+                if !self.cred_names.is_empty() {
+                    d.push_str(&format!(
+                        "需要把密钥放进地址时，写 {{{{cred:名称}}}}，服务端会替换成真实值（你看不到明文）。可用的凭证：{}。",
+                        self.cred_names.join("、")
+                    ));
+                }
+                d
+            },
             parameters: json!({"type": "object", "properties": {"url": {"type": "string", "description": "完整的 http(s) 地址"}}, "required": ["url"]}),
         }]
     }
@@ -594,9 +806,119 @@ mod tests {
     }
 
     #[test]
+    fn credential_placeholders() {
+        assert_eq!(
+            placeholders("https://a.com/x?k={{cred:甲}}&t={{cred: b }}&u={{cred:甲}}"),
+            vec!["甲".to_string(), "b".to_string()]
+        );
+        assert!(placeholders("https://a.com/{{cred:open").is_empty());
+        assert_eq!(pct("a b/&=~"), "a%20b%2F%26%3D~");
+        assert!(host_matches("API.Example.com", "example.com"));
+        assert!(!host_matches("badexample.com", "example.com"));
+    }
+
+    #[test]
     fn domains() {
         assert!(valid_domain("api.github.com"));
         assert!(!valid_domain("localhost"));
         assert!(!valid_domain("a b.com"));
     }
+}
+
+// ---------- 站点策略（管理员） ----------
+
+#[derive(FromQueryResult)]
+struct PolicyRow {
+    id: i64,
+    domain: String,
+    level: String,
+    note: String,
+    updated_at: String,
+}
+
+pub async fn list_policies(state: &AppState) -> AppResult<Vec<api::SitePolicy>> {
+    let rows: Vec<PolicyRow> = all(
+        &state.db.read,
+        "SELECT id, domain, level, note, updated_at FROM site_policies ORDER BY domain",
+        vec![],
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| api::SitePolicy {
+            id: r.id,
+            domain: r.domain,
+            level: r.level,
+            note: r.note,
+            updated_at: r.updated_at,
+        })
+        .collect())
+}
+
+pub async fn save_policy(
+    state: &AppState,
+    id: Option<i64>,
+    i: &api::SitePolicyInput,
+) -> AppResult<api::SitePolicy> {
+    let domain = i
+        .domain
+        .trim()
+        .trim_start_matches("*.")
+        .to_ascii_lowercase();
+    if !valid_domain(&domain) {
+        return Err(field("domain", "域名格式不对，如 example.com"));
+    }
+    if !["block", "public", "auth"].contains(&i.level.as_str()) {
+        return Err(field("level", "级别只能是 block、public 或 auth"));
+    }
+    let note: String = i.note.trim().chars().take(200).collect();
+    let now = sql::now();
+    let r = match id {
+        None => {
+            exec(
+                &state.db.write,
+                "INSERT INTO site_policies (domain, level, note, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (domain) DO NOTHING",
+                vec![domain.clone().into(), i.level.clone().into(), note.into(), now.into()],
+            )
+            .await?
+        }
+        Some(id) => exec(
+            &state.db.write,
+            "UPDATE site_policies SET domain = ?, level = ?, note = ?, updated_at = ? WHERE id = ?",
+            vec![domain.clone().into(), i.level.clone().into(), note.into(), now.into(), id.into()],
+        )
+        .await
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                AppError::Conflict("这个域名已经有策略了".into())
+            } else {
+                e.into()
+            }
+        })?,
+    };
+    if r.rows_affected() == 0 {
+        return Err(if id.is_some() {
+            AppError::NotFound
+        } else {
+            AppError::Conflict("这个域名已经有策略了".into())
+        });
+    }
+    list_policies(state)
+        .await?
+        .into_iter()
+        .find(|p| p.domain == domain)
+        .ok_or(AppError::NotFound)
+}
+
+pub async fn delete_policy(state: &AppState, id: i64) -> AppResult<()> {
+    let r = exec(
+        &state.db.write,
+        "DELETE FROM site_policies WHERE id = ?",
+        vec![id.into()],
+    )
+    .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
 }

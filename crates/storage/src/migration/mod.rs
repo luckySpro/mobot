@@ -5,6 +5,7 @@ use sea_orm_migration::prelude::*;
 mod m0001_init;
 mod m0002_llm;
 mod m0003_tasks;
+mod m0004_versions;
 
 pub struct Migrator;
 
@@ -15,6 +16,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0001_init::Migration),
             Box::new(m0002_llm::Migration),
             Box::new(m0003_tasks::Migration),
+            Box::new(m0004_versions::Migration),
         ]
     }
 }

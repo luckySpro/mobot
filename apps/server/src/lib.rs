@@ -10,6 +10,7 @@ pub mod notify;
 pub mod providers;
 pub mod quota;
 pub mod routes;
+pub mod sandbox;
 pub mod settings;
 pub mod shares;
 pub mod skills;
@@ -36,6 +37,10 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// 同时执行的定时运行数上限。
     pub run_slots: Arc<tokio::sync::Semaphore>,
+    /// 调度器心跳（Unix 秒），0 表示还没跑过。
+    pub last_tick: Arc<std::sync::atomic::AtomicI64>,
+    /// 上次发调度告警的时间（Unix 秒）。
+    pub last_alert: Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl AppState {
@@ -48,6 +53,8 @@ impl AppState {
             login_guard: Arc::new(auth::LoginGuard::default()),
             http: llm::client(),
             run_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            last_tick: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            last_alert: Arc::new(std::sync::atomic::AtomicI64::new(0)),
         };
         let granted = quota::backfill_signup_grants(&state)
             .await

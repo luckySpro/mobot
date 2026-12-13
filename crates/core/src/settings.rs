@@ -569,6 +569,196 @@ pub static REGISTRY: &[SettingDef] = &[
         ),
     },
     SettingDef {
+        key: "runtime.run_timeout_secs",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 30,
+            max: 3600,
+            unit: Some("秒"),
+        },
+        default: "300",
+        label: t!(
+            "单次运行时长上限",
+            "單次執行時長上限",
+            "Run time limit",
+            "1 回の実行時間の上限"
+        ),
+        help: t!(
+            "一次定时运行（含联网和脚本）最多跑多久，超时记为失败并按重试规则处理。",
+            "一次定時執行最多跑多久，逾時記為失敗。",
+            "Longest a single run may take, including fetches and scripts; overruns fail and retry.",
+            "1 回の実行の最長時間。超えると失敗として再試行します。"
+        ),
+    },
+    SettingDef {
+        key: "notify.overdue_minutes",
+        category: Category::Notify,
+        kind: Kind::Integer {
+            min: 1,
+            max: 1440,
+            unit: Some("分钟"),
+        },
+        default: "5",
+        label: t!(
+            "调度停滞告警",
+            "排程停滯告警",
+            "Scheduler stall alert",
+            "スケジューラ停止の警告"
+        ),
+        help: t!(
+            "有任务过了运行时间这么久还没开始，或调度器超过 2 分钟没有心跳，就推送给管理员 IM 机器人（30 分钟内不重复）。",
+            "有任務超過執行時間這麼久還沒開始，或排程器沒有心跳，就推送給管理員。",
+            "Alert the admin bot when a task is this late or the scheduler heartbeat stops (at most every 30 minutes).",
+            "タスクがこの時間遅れた場合やハートビートが止まった場合に管理者へ通知します。"
+        ),
+    },
+    SettingDef {
+        key: "egress.default_level",
+        category: Category::Egress,
+        kind: Kind::Choice {
+            options: &["public", "auth"],
+        },
+        default: "\"auth\"",
+        label: t!(
+            "站点默认级别",
+            "站點預設級別",
+            "Default site level",
+            "サイトの既定レベル"
+        ),
+        help: t!(
+            "站点策略表里没有列出的网站按哪一级处理：public 只读公开内容、不带凭证；auth 允许带用户凭证。",
+            "未列出的網站按哪一級處理：public 只讀公開內容；auth 允許帶憑證。",
+            "Level for sites not in the policy table: public = no credentials; auth = credentials allowed.",
+            "ポリシー表にないサイトの扱い：public は認証情報なし、auth は認証情報可。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_enabled",
+        category: Category::Egress,
+        kind: Kind::Bool,
+        default: "false",
+        label: t!(
+            "启用脚本沙箱",
+            "啟用腳本沙箱",
+            "Enable script sandbox",
+            "スクリプトサンドボックスを有効化"
+        ),
+        help: t!(
+            "开启后，B 类技能里的脚本可以在 Docker + gVisor 沙箱里运行（断网、只读、限资源）。服务器需要先装好 Docker 和 runsc。",
+            "開啟後，B 類技能的腳本在 Docker + gVisor 沙箱裡執行。需要先安裝 Docker 與 runsc。",
+            "Lets B-class skill scripts run in a Docker + gVisor sandbox (no network, read-only, limited). Requires Docker and runsc.",
+            "B 類スキルのスクリプトを Docker + gVisor で実行します。Docker と runsc が必要です。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_runtime",
+        category: Category::Egress,
+        kind: Kind::Text {
+            max_len: 32,
+            format: TextFormat::Plain,
+        },
+        default: "\"runsc\"",
+        label: t!(
+            "沙箱运行时",
+            "沙箱執行環境",
+            "Sandbox runtime",
+            "サンドボックスのランタイム"
+        ),
+        help: t!(
+            "Docker 的 --runtime 参数，gVisor 为 runsc；留空用 Docker 默认（隔离较弱）。",
+            "Docker 的 --runtime 參數，gVisor 為 runsc。",
+            "Docker --runtime value; runsc for gVisor, empty for Docker default (weaker).",
+            "Docker の --runtime。gVisor は runsc。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_image",
+        category: Category::Egress,
+        kind: Kind::Text {
+            max_len: 200,
+            format: TextFormat::Plain,
+        },
+        default: "\"python:3.12-slim\"",
+        label: t!(
+            "沙箱镜像",
+            "沙箱映像",
+            "Sandbox image",
+            "サンドボックスのイメージ"
+        ),
+        help: t!(
+            "运行脚本用的镜像，需要包含 python3 和 sh。",
+            "執行腳本用的映像，需要包含 python3 與 sh。",
+            "Image used to run scripts; must provide python3 and sh.",
+            "スクリプト実行用イメージ。python3 と sh が必要です。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_memory_mb",
+        category: Category::Egress,
+        kind: Kind::Integer {
+            min: 64,
+            max: 4096,
+            unit: Some("MB"),
+        },
+        default: "256",
+        label: t!(
+            "沙箱内存上限",
+            "沙箱記憶體上限",
+            "Sandbox memory",
+            "サンドボックスのメモリ"
+        ),
+        help: t!(
+            "单个脚本最多可用的内存。",
+            "單個腳本最多可用的記憶體。",
+            "Memory limit per script.",
+            "スクリプトごとのメモリ上限。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_cpus",
+        category: Category::Egress,
+        kind: Kind::Integer {
+            min: 1,
+            max: 8,
+            unit: Some("核"),
+        },
+        default: "1",
+        label: t!(
+            "沙箱 CPU 上限",
+            "沙箱 CPU 上限",
+            "Sandbox CPUs",
+            "サンドボックスの CPU"
+        ),
+        help: t!(
+            "单个脚本最多可用的 CPU 核数。",
+            "單個腳本最多可用的 CPU 核數。",
+            "CPU cores per script.",
+            "スクリプトごとの CPU コア数。"
+        ),
+    },
+    SettingDef {
+        key: "egress.sandbox_timeout_secs",
+        category: Category::Egress,
+        kind: Kind::Integer {
+            min: 5,
+            max: 600,
+            unit: Some("秒"),
+        },
+        default: "60",
+        label: t!(
+            "脚本时长上限",
+            "腳本時長上限",
+            "Script time limit",
+            "スクリプトの時間上限"
+        ),
+        help: t!(
+            "单个脚本最多跑多久，超时强制结束。",
+            "單個腳本最多跑多久，逾時強制結束。",
+            "Longest a script may run before it is killed.",
+            "スクリプトの最長実行時間。"
+        ),
+    },
+    SettingDef {
         key: "egress.max_fetches",
         category: Category::Egress,
         kind: Kind::Integer {

@@ -4,10 +4,19 @@ use axum::Json;
 use axum::extract::State;
 use mobot_api_types as api;
 
-pub async fn health(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
+/// 健康检查：数据库可用、调度器心跳、积压任务数。外部监控（见 deploy/heartbeat.sh）据此告警。
+pub async fn health(State(state): State<AppState>) -> AppResult<Json<api::Health>> {
     use sea_orm::ConnectionTrait;
     state.db.read.execute_unprepared("SELECT 1").await?;
-    Ok(Json(serde_json::json!({ "status": "ok" })))
+    let age = crate::tasks::heartbeat_age(&state);
+    let minutes = crate::settings::get_i64(&state, "notify.overdue_minutes").await?;
+    let overdue = crate::tasks::overdue(&state, minutes).await?;
+    let ok = age.is_none_or(|a| a <= 120) && overdue == 0;
+    Ok(Json(api::Health {
+        status: if ok { "ok".into() } else { "degraded".into() },
+        scheduler_age_secs: age,
+        overdue_tasks: overdue,
+    }))
 }
 
 pub async fn version(State(state): State<AppState>) -> AppResult<Json<api::VersionInfo>> {

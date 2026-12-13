@@ -602,6 +602,21 @@ pub struct Run {
     pub error: Option<String>,
     pub started_at: String,
     pub finished_at: Option<String>,
+    /// 由哪个版本修改而来。
+    #[ts(type = "number | null")]
+    pub parent_id: Option<i64>,
+    /// 修改要求（局部修改时）。
+    pub instruction: Option<String>,
+    /// 是否为任务当前采用的版本。
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviseRequest {
+    pub instruction: String,
+    #[ts(type = "number | null")]
+    pub model_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -768,4 +783,62 @@ pub struct ModelOption {
     pub label: String,
     pub multiplier: String,
     pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillTrialRequest {
+    pub input: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillTrialResult {
+    pub text: String,
+    pub model: String,
+    #[ts(type = "number")]
+    pub input_tokens: i64,
+    #[ts(type = "number")]
+    pub output_tokens: i64,
+    #[ts(type = "number")]
+    pub charged: i64,
+    pub script_runs: u32,
+}
+
+/// 站点策略：block 禁止访问；public 只读公开内容、不带凭证；auth 允许带凭证。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SitePolicy {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub domain: String,
+    pub level: String,
+    pub note: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SitePolicyInput {
+    pub domain: String,
+    pub level: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SandboxCheck {
+    pub ok: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Health {
+    pub status: String,
+    /// 调度器最近一次心跳距今秒数；从未运行为 null。
+    #[ts(type = "number | null")]
+    pub scheduler_age_secs: Option<i64>,
+    #[ts(type = "number")]
+    pub overdue_tasks: i64,
 }

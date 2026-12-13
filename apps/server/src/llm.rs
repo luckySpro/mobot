@@ -358,7 +358,7 @@ impl Parser {
 /// 模型可调用的工具。
 pub struct ToolSpec {
     pub name: &'static str,
-    pub description: &'static str,
+    pub description: String,
     pub parameters: Value,
 }
 

@@ -15,7 +15,6 @@ use mobot_api_types as api;
 use mobot_core::quota as rules;
 use mobot_core::schedule::{self, Schedule};
 use sea_orm::{FromQueryResult, TransactionTrait};
-use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 /// jiff 时间 → 与 `sql::ts` 相同的定宽 UTC 文本。
@@ -384,6 +383,9 @@ struct RunRow {
     error: Option<String>,
     started_at: String,
     finished_at: Option<String>,
+    parent_id: Option<i64>,
+    instruction: Option<String>,
+    current: bool,
 }
 
 fn run_dto(r: RunRow) -> api::Run {
@@ -405,6 +407,9 @@ fn run_dto(r: RunRow) -> api::Run {
         error: r.error,
         started_at: r.started_at,
         finished_at: r.finished_at,
+        parent_id: r.parent_id,
+        instruction: r.instruction,
+        current: r.current,
     }
 }
 
@@ -419,7 +424,8 @@ pub async fn runs(
         &state.db.read,
         "SELECT r.id, r.task_id, t.title AS task_title, r.trigger, r.status, r.attempt, r.model, r.pay_mode,
                 r.input_tokens, r.output_tokens, r.cost, r.recipients, r.fetches, r.content, r.error,
-                r.started_at, r.finished_at
+                r.started_at, r.finished_at, r.parent_id, r.instruction,
+                COALESCE(r.id = COALESCE(t.current_run_id, (SELECT MAX(x.id) FROM runs x WHERE x.task_id = t.id AND x.status = 'done')), 0) AS current
          FROM runs r JOIN tasks t ON t.id = r.task_id
          WHERE t.user_id = ? AND (? IS NULL OR r.task_id = ?)
          ORDER BY r.id DESC LIMIT ?",
@@ -696,31 +702,73 @@ pub async fn execute(
 
     let max_fetches = settings::get_i64(state, "egress.max_fetches").await?;
     let use_web = t.use_web && max_fetches > 0;
-    let fetcher = Fetcher {
-        state: state.clone(),
-        user_id: t.user_id,
-        run_id: Some(run_id),
-        max: max_fetches.max(0) as u32,
-        used: AtomicU32::new(0),
-        inject_credentials: !shared,
+    let mut fetcher = Fetcher::new(
+        state,
+        t.user_id,
+        Some(run_id),
+        max_fetches.max(0) as u32,
+        !shared,
+    );
+    fetcher.deduct = route.deduct && pay_mode.as_deref() != Some("platform");
+    fetcher.payers = recipients
+        .iter()
+        .filter(|r| r.pays)
+        .map(|r| r.user_id)
+        .collect();
+    fetcher.load_names().await;
+    // B 类技能：管理员开了沙箱、技能带 zip 包时，提供 run_script。
+    let sandbox = match (t.skill_id, crate::sandbox::cfg(state).await) {
+        (Some(sid), Some(cfg)) => {
+            #[derive(FromQueryResult)]
+            struct B {
+                class: String,
+                bundle: Option<Vec<u8>>,
+            }
+            let b: Option<B> = one(
+                &state.db.read,
+                "SELECT class, bundle FROM skills WHERE id = ?",
+                vec![sid.into()],
+            )
+            .await?;
+            match b {
+                Some(B {
+                    class,
+                    bundle: Some(bytes),
+                }) if class == "B" => crate::sandbox::Sandbox::prepare(cfg, &bytes)
+                    .map_err(|e| tracing::warn!(error = %e, "技能包解压失败"))
+                    .ok(),
+                _ => None,
+            }
+        }
+        _ => None,
     };
-    let system = system_prompt(&t, use_web);
+    let mut system = system_prompt(&t, use_web);
+    if sandbox.is_some() {
+        system.push_str("\n技能自带的脚本可以用 run_script 工具在沙箱里运行（没有网络）。");
+    }
+    let mut parts: Vec<&dyn llm::Tools> = vec![];
+    if use_web {
+        parts.push(&fetcher);
+    }
+    if let Some(sb) = &sandbox {
+        parts.push(sb);
+    }
+    let toolset = crate::sandbox::ToolSet { parts };
     let max_tokens = settings::get_i64(state, "models.max_output_tokens").await?;
-    let timeout = settings::get_i64(state, "models.request_timeout_secs").await?;
+    let run_timeout = settings::get_i64(state, "runtime.run_timeout_secs").await?;
     let result = llm::complete(
         &state.http,
         &route.target,
         &system,
         &t.prompt,
         max_tokens,
-        // 联网时要多轮调用，给足时间。
-        Duration::from_secs((timeout.max(10) * if use_web { 3 } else { 1 }) as u64),
-        if use_web {
-            Some(&fetcher as &dyn llm::Tools)
-        } else {
+        Duration::from_secs(run_timeout.max(30) as u64),
+        if toolset.parts.is_empty() {
             None
+        } else {
+            Some(&toolset as &dyn llm::Tools)
         },
-        max_fetches.max(0) as u32 + 2,
+        max_fetches.max(0) as u32 + sandbox.as_ref().map(|_| 5).unwrap_or(0) + 2,
     )
     .await;
     let fetches = fetcher
@@ -852,7 +900,7 @@ pub async fn execute(
     .await?;
     exec(
         &txn,
-        "UPDATE tasks SET last_run_at = ?, last_status = 'done', retry_at = NULL, retry_attempt = 0 WHERE id = ?",
+        "UPDATE tasks SET last_run_at = ?, last_status = 'done', retry_at = NULL, retry_attempt = 0, current_run_id = NULL WHERE id = ?",
         vec![now.into(), task_id.into()],
     )
     .await?;
@@ -953,6 +1001,204 @@ async fn fail(
     Ok(())
 }
 
+// ---------- 结果版本：局部修改与回滚 ----------
+
+#[derive(FromQueryResult)]
+struct OwnedRun {
+    id: i64,
+    task_id: i64,
+    content: String,
+    status: String,
+    conversation_id: i64,
+    title: String,
+}
+
+async fn owned_run(state: &AppState, user: &CurrentUser, run_id: i64) -> AppResult<OwnedRun> {
+    let r: Option<OwnedRun> = one(
+        &state.db.write,
+        "SELECT r.id, r.task_id, r.content, r.status, t.conversation_id, t.title FROM runs r JOIN tasks t ON t.id = r.task_id
+         WHERE r.id = ? AND t.user_id = ?",
+        vec![run_id.into(), user.user.id.into()],
+    )
+    .await?;
+    r.ok_or(AppError::NotFound)
+}
+
+/// 按要求修改某个版本，生成新版本（只改要求涉及的部分）。由任务主人付费，结果发到任务会话。
+pub async fn revise(
+    state: &AppState,
+    user: &CurrentUser,
+    run_id: i64,
+    instruction: &str,
+    model_id: Option<i64>,
+) -> AppResult<api::Run> {
+    let base = owned_run(state, user, run_id).await?;
+    let instruction = instruction.trim();
+    if instruction.is_empty() || instruction.chars().count() > 2000 {
+        return Err(field("instruction", "请写清楚要怎么改（2000 字以内）"));
+    }
+    if base.status != "done" || base.content.trim().is_empty() {
+        return Err(field("instruction", "这个版本没有内容可改"));
+    }
+    let route = match model_id {
+        Some(m) => providers::platform_route(state, Some(m)).await?,
+        None => providers::route_for(state, user.user.id).await?,
+    };
+    if route.deduct {
+        quota::ensure_can_spend(state, user.user.id).await?;
+    }
+    let now = sql::now();
+    let new_id = exec(
+        &state.db.write,
+        "INSERT INTO runs (task_id, trigger, status, attempt, model, recipients, parent_id, instruction, started_at)
+         VALUES (?, 'manual', 'running', 0, ?, 1, ?, ?, ?)",
+        vec![base.task_id.into(), route.label.clone().into(), base.id.into(), instruction.into(), now.into()],
+    )
+    .await?
+    .last_insert_id() as i64;
+    let system = "你在修改一份已有的结果。只按用户的修改要求改动相关部分，其余内容和格式保持原样，输出修改后的完整版本，不要解释改了什么。";
+    let prompt = format!(
+        "【原结果】\n{}\n\n【修改要求】\n{instruction}",
+        base.content
+    );
+    let max_tokens = settings::get_i64(state, "models.max_output_tokens").await?;
+    let run_timeout = settings::get_i64(state, "runtime.run_timeout_secs").await?;
+    let res = llm::complete(
+        &state.http,
+        &route.target,
+        system,
+        &prompt,
+        max_tokens,
+        Duration::from_secs(run_timeout.max(30) as u64),
+        None,
+        0,
+    )
+    .await;
+    let c = match res {
+        Ok(c) if !c.text.trim().is_empty() => c,
+        Ok(_) => {
+            finish_error(state, new_id, 0, "模型没有返回内容").await?;
+            return Err(AppError::Unavailable("模型没有返回内容，请重试".into()));
+        }
+        Err(e) => {
+            finish_error(state, new_id, 0, &e.to_string()).await?;
+            return Err(AppError::Unavailable(format!("修改失败：{e}")));
+        }
+    };
+    let (u, estimated) = match c.usage {
+        Some(u) => (u, false),
+        None => (
+            llm::Usage {
+                input: rules::estimate_tokens(system) + rules::estimate_tokens(&prompt),
+                output: rules::estimate_tokens(&c.text),
+                cached: 0,
+            },
+            true,
+        ),
+    };
+    let cost = if route.deduct {
+        rules::charge(u.input, u.output, route.multiplier_milli)
+    } else {
+        0
+    };
+    let before = quota::balance(&state.db.write, user.user.id).await?;
+    let now = sql::now();
+    let txn = state.db.write.begin().await?;
+    let msg = exec(
+        &txn,
+        "INSERT INTO messages (conversation_id, role, content, status, model, key_source, input_tokens, output_tokens, charged, kind, run_id, created_at)
+         VALUES (?, 'assistant', ?, 'done', ?, ?, ?, ?, ?, 'result', ?, ?)",
+        vec![
+            base.conversation_id.into(),
+            c.text.clone().into(),
+            route.label.clone().into(),
+            quota::key_source_str(route.key_source).into(),
+            u.input.into(),
+            u.output.into(),
+            cost.into(),
+            new_id.into(),
+            now.clone().into(),
+        ],
+    )
+    .await?
+    .last_insert_id() as i64;
+    exec(
+        &txn,
+        "INSERT INTO ledger (user_id, kind, delta, key_source, model, input_tokens, output_tokens, cached_tokens, multiplier_milli,
+                             estimated, message_id, note, run_id, created_at)
+         VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, ?, ?, '修改结果', ?, ?)",
+        vec![
+            user.user.id.into(),
+            (-cost).into(),
+            quota::key_source_str(route.key_source).into(),
+            route.target.model.clone().into(),
+            u.input.into(),
+            u.output.into(),
+            u.cached.into(),
+            route.multiplier_milli.into(),
+            estimated.into(),
+            msg.into(),
+            new_id.into(),
+            now.clone().into(),
+        ],
+    )
+    .await?;
+    exec(
+        &txn,
+        "UPDATE runs SET status = 'done', input_tokens = ?, output_tokens = ?, cost = ?, content = ?, finished_at = ? WHERE id = ?",
+        vec![u.input.into(), u.output.into(), cost.into(), c.text.into(), now.clone().into(), new_id.into()],
+    )
+    .await?;
+    exec(
+        &txn,
+        "UPDATE tasks SET current_run_id = ? WHERE id = ?",
+        vec![new_id.into(), base.task_id.into()],
+    )
+    .await?;
+    exec(
+        &txn,
+        "UPDATE conversations SET updated_at = ? WHERE id = ?",
+        vec![now.into(), base.conversation_id.into()],
+    )
+    .await?;
+    txn.commit().await?;
+    if cost > 0 {
+        low_balance_notice(state, user.user.id, before).await;
+    }
+    runs(state, user, Some(base.task_id), 500)
+        .await?
+        .into_iter()
+        .find(|r| r.id == new_id)
+        .ok_or(AppError::NotFound)
+}
+
+/// 回滚：把某个版本设为当前版本，并在任务会话里重新发一次。
+pub async fn restore(state: &AppState, user: &CurrentUser, run_id: i64) -> AppResult<()> {
+    let r = owned_run(state, user, run_id).await?;
+    if r.status != "done" {
+        return Err(AppError::Conflict("只能回滚到成功的版本".into()));
+    }
+    exec(
+        &state.db.write,
+        "UPDATE tasks SET current_run_id = ? WHERE id = ?",
+        vec![r.id.into(), r.task_id.into()],
+    )
+    .await?;
+    notify::notice(
+        state,
+        r.conversation_id,
+        &format!("已回滚“{}”到版本 #{}", r.title, r.id),
+    )
+    .await?;
+    exec(
+        &state.db.write,
+        "INSERT INTO messages (conversation_id, role, content, status, charged, kind, run_id, created_at) VALUES (?, 'assistant', ?, 'done', 0, 'result', ?, ?)",
+        vec![r.conversation_id.into(), r.content.into(), r.id.into(), sql::now().into()],
+    )
+    .await?;
+    Ok(())
+}
+
 // ---------- 调度器 ----------
 
 #[derive(FromQueryResult)]
@@ -972,6 +1218,10 @@ struct RetryDue {
 
 /// 处理一次到期检查，返回启动的执行任务（测试里可以等它们结束）。
 pub async fn tick(state: &AppState, now: Timestamp) -> AppResult<Vec<tokio::task::JoinHandle<()>>> {
+    state.last_tick.store(
+        Timestamp::now().as_second(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let now_s = jts(now);
     let catchup_h = settings::get_i64(state, "runtime.catchup_hours").await?;
     let mut handles = vec![];
@@ -1054,8 +1304,72 @@ pub async fn tick(state: &AppState, now: Timestamp) -> AppResult<Vec<tokio::task
     Ok(handles)
 }
 
-/// 后台每 15 秒检查一次。
+/// 过了运行时间还没开始的任务数（超过 `minutes` 分钟）。
+pub async fn overdue(state: &AppState, minutes: i64) -> AppResult<i64> {
+    let line = Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_mins(minutes))
+        .map(jts)
+        .unwrap_or_else(|_| sql::now());
+    Ok(scalar(
+        &state.db.read,
+        "SELECT COUNT(*) AS v FROM tasks WHERE (enabled = 1 AND next_run_at IS NOT NULL AND next_run_at < ?) OR (retry_at IS NOT NULL AND retry_at < ?)",
+        vec![line.clone().into(), line.into()],
+    )
+    .await?)
+}
+
+/// 调度器心跳距今秒数。
+pub fn heartbeat_age(state: &AppState) -> Option<i64> {
+    let t = state.last_tick.load(std::sync::atomic::Ordering::SeqCst);
+    (t > 0).then(|| Timestamp::now().as_second() - t)
+}
+
+/// 看门狗：调度器停了或任务积压时，提醒管理员（30 分钟内不重复）。返回是否发出了告警。
+pub async fn watchdog(state: &AppState) -> AppResult<Option<String>> {
+    let minutes = settings::get_i64(state, "notify.overdue_minutes").await?;
+    let n = overdue(state, minutes).await?;
+    let age = heartbeat_age(state);
+    let msg = if age.is_some_and(|a| a > 120) {
+        Some(format!(
+            "调度器已经 {} 秒没有心跳，定时任务可能没有运行。",
+            age.unwrap_or(0)
+        ))
+    } else if n > 0 {
+        Some(format!(
+            "有 {n} 个定时任务超过 {minutes} 分钟还没开始运行，请检查服务负载和模型连接。"
+        ))
+    } else {
+        None
+    };
+    let Some(m) = msg else {
+        return Ok(None);
+    };
+    let now = Timestamp::now().as_second();
+    let last = state.last_alert.load(std::sync::atomic::Ordering::SeqCst);
+    if now - last < 1800 {
+        return Ok(None);
+    }
+    state
+        .last_alert
+        .store(now, std::sync::atomic::Ordering::SeqCst);
+    tracing::warn!(message = %m, "调度告警");
+    notify::admin(state, &m).await;
+    Ok(Some(m))
+}
+
+/// 后台每 15 秒检查一次；看门狗每分钟检查一次。
 pub fn spawn_scheduler(state: AppState) {
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(Duration::from_secs(60));
+        iv.tick().await;
+        loop {
+            iv.tick().await;
+            if let Err(e) = watchdog(&st).await {
+                tracing::error!(error = ?e, "看门狗检查失败");
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut iv = tokio::time::interval(Duration::from_secs(15));
         iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
