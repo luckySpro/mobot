@@ -47,3 +47,17 @@ export function relTime(iso: string): string {
   if (days < 7) return ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()]
   return `${d.getMonth() + 1}月${d.getDate()}日`
 }
+
+/** 接口错误转成一句话（字段错误合并）。 */
+export function errText(e: unknown, fallback = '操作失败'): string {
+  const b = (e as { body?: { message?: string; details?: { message: string }[] } })?.body
+  if (b?.details?.length) return b.details.map((d) => d.message).join('；')
+  return b?.message || (e instanceof Error ? e.message : fallback)
+}
+
+export const statusText: Record<string, string> = {
+  done: '完成', error: '失败', running: '运行中', retrying: '等待重试', skipped: '已跳过',
+}
+export const triggerText: Record<string, string> = {
+  schedule: '定时', manual: '手动', retry: '重试', catchup: '补跑',
+}

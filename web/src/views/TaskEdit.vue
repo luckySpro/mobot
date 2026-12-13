@@ -1,0 +1,274 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import Icon from '../components/Icon.vue'
+import { del, get, post, put } from '../api'
+import { errText, loadConvs, relTime, statusText, triggerText } from '../store'
+import { toast } from '../session'
+import { t } from '../i18n'
+import type { Task } from '../api/types/Task'
+import type { Skill } from '../api/types/Skill'
+import type { Run } from '../api/types/Run'
+import type { DiscoverPage } from '../api/types/DiscoverPage'
+import type { ModelOption } from '../api/types/ModelOption'
+
+const route = useRoute()
+const router = useRouter()
+const isNew = computed(() => route.params.id === 'new')
+const task = ref<Task | null>(null)
+const skills = ref<Skill[]>([])
+const runs = ref<Run[]>([])
+const models = ref<ModelOption[]>([])
+const cats = ref<string[]>([])
+const err = ref('')
+const busy = ref(false)
+const confirmDel = ref(false)
+const shareOpen = ref(false)
+const share = reactive({ title: '', description: '', category: '' })
+
+type Kind = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'once'
+const f = reactive({
+  title: '', prompt: '', skill_id: '' as string | number, kind: 'daily' as Kind,
+  time: '09:00', days: [1] as number[], minutes: 60, at: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+  enabled: true, use_web: false, notify_url: '', notify_hint: null as string | null,
+})
+const kinds: { id: Kind; label: string }[] = [
+  { id: 'daily', label: '每天' }, { id: 'weekdays', label: '工作日' }, { id: 'weekly', label: '每周' },
+  { id: 'interval', label: '每隔' }, { id: 'once', label: '只一次' },
+]
+const W = ['一', '二', '三', '四', '五', '六', '日']
+
+function fill(x: Task) {
+  task.value = x
+  const s = x.schedule
+  Object.assign(f, {
+    title: x.title, prompt: x.prompt, skill_id: x.skill_id ?? '', kind: s.kind, timezone: x.timezone,
+    enabled: x.enabled, use_web: x.use_web, notify_url: '', notify_hint: x.notify_hint,
+  })
+  if (s.kind === 'interval') f.minutes = s.minutes
+  else if (s.kind === 'once') f.at = s.at.replace(' ', 'T')
+  else f.time = s.time
+  if (s.kind === 'weekly') f.days = [...s.days]
+  share.title = x.title
+}
+
+function schedule() {
+  switch (f.kind) {
+    case 'interval': return { kind: 'interval', minutes: Number(f.minutes) }
+    case 'once': return { kind: 'once', at: f.at.replace('T', ' ') }
+    case 'weekly': return { kind: 'weekly', time: f.time, days: f.days }
+    default: return { kind: f.kind, time: f.time }
+  }
+}
+
+async function load() {
+  skills.value = await get<Skill[]>('/skills').catch(() => [])
+  models.value = await get<ModelOption[]>('/models').catch(() => [])
+  if (isNew.value) {
+    const q = route.query
+    if (q.title) f.title = String(q.title)
+    if (q.prompt) f.prompt = String(q.prompt)
+    if (q.time) f.time = String(q.time)
+    if (q.web) f.use_web = true
+    return
+  }
+  fill(await get<Task>(`/tasks/${route.params.id}`))
+  loadRuns()
+}
+async function loadRuns() {
+  if (task.value) runs.value = await get<Run[]>(`/runs?task_id=${task.value.id}&limit=5`).catch(() => [])
+}
+
+async function save() {
+  err.value = ''
+  busy.value = true
+  const body = {
+    title: f.title, prompt: f.prompt, skill_id: f.skill_id === '' ? null : Number(f.skill_id), schedule: schedule(),
+    timezone: f.timezone || null, enabled: f.enabled, use_web: f.use_web,
+    notify_url: f.notify_url.trim() ? f.notify_url.trim() : null,
+  }
+  try {
+    const x = isNew.value ? await post<Task>('/tasks', body) : await put<Task>(`/tasks/${task.value!.id}`, body)
+    fill(x)
+    loadConvs()
+    toast(isNew.value ? '已创建' : '已保存')
+    if (isNew.value) router.replace({ name: 'task', params: { id: x.id } })
+  } catch (e) {
+    err.value = errText(e, '保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+async function clearNotify() {
+  if (!task.value) return
+  f.notify_url = ''
+  const body = { ...(await get<Task>(`/tasks/${task.value.id}`)) }
+  try {
+    fill(await put<Task>(`/tasks/${task.value.id}`, { title: body.title, prompt: body.prompt, skill_id: body.skill_id, schedule: body.schedule, timezone: body.timezone, enabled: body.enabled, use_web: body.use_web, notify_url: '' }))
+    toast('已移除推送地址')
+  } catch (e) {
+    toast(errText(e))
+  }
+}
+
+const runModel = ref<string>('')
+async function runNow() {
+  if (!task.value) return
+  try {
+    await post(`/tasks/${task.value.id}/run`, { model_id: runModel.value ? Number(runModel.value) : null })
+    toast('已开始运行，结果会发到任务会话')
+    setTimeout(loadRuns, 1500)
+    setTimeout(loadRuns, 6000)
+  } catch (e) {
+    toast(errText(e, '运行失败'))
+  }
+}
+
+async function remove() {
+  if (!confirmDel.value) {
+    confirmDel.value = true
+    setTimeout(() => (confirmDel.value = false), 3000)
+    return
+  }
+  await del(`/tasks/${task.value!.id}`)
+  loadConvs()
+  toast('已删除')
+  router.replace({ name: 'tasks' })
+}
+
+async function openShare() {
+  const d = await get<DiscoverPage>('/discover')
+  cats.value = d.categories
+  share.category ||= d.categories[0] ?? ''
+  share.title ||= f.title
+  shareOpen.value = true
+}
+async function doShare() {
+  try {
+    await post('/shares', { task_id: task.value!.id, ...share })
+    shareOpen.value = false
+    fill(await get<Task>(`/tasks/${task.value!.id}`))
+    toast('已分享到发现')
+  } catch (e) {
+    toast(errText(e, '分享失败'))
+  }
+}
+async function unshare() {
+  if (!task.value?.share_id) return
+  await del(`/shares/${task.value.share_id}`)
+  fill(await get<Task>(`/tasks/${task.value.id}`))
+  toast('已停止分享，订阅者会收到说明')
+}
+
+function toggleDay(d: number) {
+  f.days = f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d].sort()
+}
+onMounted(() => load().catch((e) => toast(errText(e, '加载失败'))))
+</script>
+
+<template>
+  <div class="page">
+    <div class="chead">
+      <RouterLink :to="{ name: 'tasks' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <div class="t"><div class="n">{{ isNew ? '新建定时任务' : f.title }}</div><div class="s">{{ task ? task.schedule_text : '定好时间和要做的事' }}</div></div>
+      <RouterLink v-if="task" :to="{ name: 'chat', params: { id: task.conversation_id } }" class="btn sec">打开会话</RouterLink>
+    </div>
+    <div class="pbody"><div class="in">
+      <form class="group form" @submit.prevent="save">
+        <label>名称<input v-model="f.title" class="field" maxlength="40" placeholder="如 每日早报"></label>
+        <label>每次要做什么<textarea v-model="f.prompt" class="field" rows="4" placeholder="写清楚要整理什么、发给谁看、格式要求" /></label>
+        <label>使用技能
+          <select v-model="f.skill_id" class="field">
+            <option value="">不使用</option>
+            <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}（{{ s.class }} 类）</option>
+          </select>
+        </label>
+        <div class="lbl">什么时候运行
+          <div class="seg"><button v-for="k in kinds" :key="k.id" type="button" :class="{ on: f.kind === k.id }" @click="f.kind = k.id">{{ k.label }}</button></div>
+        </div>
+        <div v-if="f.kind === 'weekly'" class="row days">
+          <button v-for="(w, i) in W" :key="w" type="button" class="day" :class="{ on: f.days.includes(i + 1) }" @click="toggleDay(i + 1)">{{ w }}</button>
+        </div>
+        <div class="row">
+          <label v-if="['daily', 'weekdays', 'weekly'].includes(f.kind)" class="grow">时间<input v-model="f.time" type="time" class="field"></label>
+          <label v-if="f.kind === 'interval'" class="grow">间隔（分钟）<input v-model="f.minutes" type="number" min="1" class="field"></label>
+          <label v-if="f.kind === 'once'" class="grow">日期时间<input v-model="f.at" type="datetime-local" class="field"></label>
+          <label class="grow">时区<input v-model="f.timezone" class="field" placeholder="Asia/Taipei"></label>
+        </div>
+        <label class="check"><input v-model="f.use_web" type="checkbox">允许联网查资料（按设置中心的白名单，内网地址一律禁止）</label>
+        <label>完成后推送到（可选）
+          <input v-model="f.notify_url" class="field" :placeholder="f.notify_hint ? `已设置 ${f.notify_hint}，留空不变` : '飞书 / 企业微信 / 钉钉机器人地址'">
+          <span v-if="f.notify_hint" class="hintline">已设置 {{ f.notify_hint }} · <a href="#" @click.prevent="clearNotify">移除</a></span>
+        </label>
+        <label class="check"><input v-model="f.enabled" type="checkbox">启用</label>
+        <p v-if="err" class="err">{{ err }}</p>
+        <div class="acts">
+          <button v-if="task" type="button" class="btn danger" @click="remove">{{ confirmDel ? '再点一次确认删除' : t('delete') }}</button>
+          <span class="sp" />
+          <button class="btn pri" :disabled="busy">{{ isNew ? '创建' : t('save') }}</button>
+        </div>
+      </form>
+
+      <template v-if="task">
+        <div class="gtitle">运行</div>
+        <div class="group form">
+          <div class="row">
+            <select v-model="runModel" class="field grow" aria-label="模型">
+              <option value="">默认模型</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
+            </select>
+            <button class="btn pri" @click="runNow"><Icon name="play" :size="16" />立即运行</button>
+          </div>
+          <p class="hintline">选择其他模型就是“换模型重跑”，每次结果都保存在结果库里，可以对比。</p>
+        </div>
+
+        <div class="gtitle">分享到发现</div>
+        <div class="group form">
+          <template v-if="task.share_id">
+            <p>这个任务已经分享。订阅的人会在每次运行后收到同一份结果，不重复消耗算力。</p>
+            <div class="acts"><RouterLink :to="{ name: 'discover' }" class="btn sec">去发现页查看</RouterLink><button class="btn danger" @click="unshare">停止分享</button></div>
+          </template>
+          <template v-else>
+            <p class="muted">分享后别人可以订阅，每次运行一次、结果发给所有订阅者。默认由订阅者平摊费用，管理员可以按能力调整。共享运行不会使用你保存的私人凭证。</p>
+            <div class="acts"><button class="btn sec" @click="openShare"><Icon name="share" :size="16" />分享</button></div>
+          </template>
+        </div>
+
+        <div class="gtitle">最近运行 <RouterLink :to="{ name: 'results', query: { task: task.id } }">全部</RouterLink></div>
+        <div class="group">
+          <div v-for="r in runs" :key="r.id" class="item">
+            <div class="l">
+              <div class="k">{{ triggerText[r.trigger] ?? r.trigger }} · {{ r.model ?? '—' }}</div>
+              <div class="d">{{ relTime(r.started_at) }}<template v-if="r.cost != null"> · {{ r.cost }} token</template><template v-if="r.recipients > 1"> · 发给 {{ r.recipients }} 人</template><template v-if="r.error"> · {{ r.error }}</template></div>
+            </div>
+            <span class="status" :class="r.status">{{ statusText[r.status] ?? r.status }}</span>
+          </div>
+          <p v-if="!runs.length" class="empty">还没有运行过</p>
+        </div>
+      </template>
+    </div></div>
+
+    <div v-if="shareOpen" class="dialog-scrim" @click.self="shareOpen = false">
+      <form class="dialog" @submit.prevent="doShare">
+        <h3>分享到发现</h3>
+        <div class="form">
+          <label>标题<input v-model="share.title" class="field" maxlength="40"></label>
+          <label>简介<textarea v-model="share.description" class="field" rows="3" maxlength="300" placeholder="一两句话说明能得到什么" /></label>
+          <label>分类<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select></label>
+          <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">分享</button></div>
+        </div>
+      </form>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.round.sm { color:var(--text-2); }
+.grow { flex:1 1 160px; }
+.sp { flex:1; }
+.days { gap:6px; }
+.day { width:38px; height:38px; border-radius:50%; background:var(--raise); color:var(--text-2); font-size:14px; }
+.day.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+.form p { font-size:14px; color:var(--text-2); }
+.gtitle a { margin-left:6px; font-size:12px; }
+</style>

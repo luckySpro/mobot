@@ -758,3 +758,14 @@ pub struct UsageRow {
     #[ts(type = "number")]
     pub charged: i64,
 }
+
+/// 普通用户可选的平台模型（换模型重跑用）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModelOption {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub label: String,
+    pub multiplier: String,
+    pub is_default: bool,
+}

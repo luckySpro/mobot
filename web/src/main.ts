@@ -4,6 +4,9 @@ import { router } from './router'
 import { loadMe, session } from './session'
 import { setUnauthorizedHandler, setToken } from './api'
 import './styles.css'
+import { i18n } from './i18n'
+
+document.documentElement.lang = i18n.lang
 
 setUnauthorizedHandler(() => {
   setToken(null)

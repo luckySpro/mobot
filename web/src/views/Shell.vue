@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
@@ -7,6 +7,7 @@ import Drawer from '../components/Drawer.vue'
 import { session, toast } from '../session'
 import { loadConvs, loadUsage, newConversation, relTime, store } from '../store'
 import { HttpError } from '../api'
+import { payLabel, t } from '../i18n'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,6 +37,13 @@ function plain(s: string | null) {
   return (s ?? '').replace(/```[\s\S]*?```/g, '[代码]').replace(/[*#`>]/g, '').replace(/^\s*[-\d.)]+\s+/gm, '').replace(/\s+/g, ' ').trim()
 }
 
+const q = ref('')
+const convs = computed(() => {
+  const kw = q.value.trim().toLowerCase()
+  if (!kw) return store.convs
+  return store.convs.filter((c) => (c.title + ' ' + (c.last_message ?? '')).toLowerCase().includes(kw))
+})
+
 onMounted(() => {
   loadConvs()
   loadUsage()
@@ -47,7 +55,7 @@ onMounted(() => {
     <section class="list">
       <div class="top">
         <button class="round me" aria-label="打开菜单" @click="session.drawer = true">{{ initial }}</button>
-        <div class="search topsearch"><Icon name="search" :size="18" />搜索</div>
+        <label class="search topsearch"><Icon name="search" :size="18" /><input v-model="q" :placeholder="t('search')" :aria-label="t('search')"></label>
         <div class="tools">
           <button class="round grid" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
           <button class="round" aria-label="新建会话" @click="create"><Icon name="plus" /></button>
@@ -57,13 +65,24 @@ onMounted(() => {
         <button class="pin" @click="openMo"><Mascot name="mo" :size="84" />小墨</button>
       </div>
       <div class="convs">
-        <RouterLink v-for="c in store.convs" :key="c.id" :to="{ name: 'chat', params: { id: c.id } }" class="conv" :class="{ on: currentId === c.id }">
-          <Mascot name="mo" :size="52" />
+        <RouterLink
+          v-for="c in convs" :key="c.id" :to="{ name: 'chat', params: { id: c.id } }" class="conv"
+          :class="{ on: currentId === c.id, sub: c.kind === 'subscription' }" :data-pay="c.pay_mode ?? undefined"
+        >
+          <span class="av">
+            <Mascot :name="c.kind === 'subscription' ? 'yun' : 'mo'" :size="52" />
+            <span v-if="c.kind !== 'chat'" class="kb" :class="c.kind"><Icon :name="c.kind === 'task' ? 'clock' : 'share'" :size="12" /></span>
+          </span>
           <div class="body">
             <div class="row1"><div class="name">{{ c.title }}</div><div class="time">{{ relTime(c.updated_at) }}</div></div>
-            <div class="last">{{ plain(c.last_message) || '还没有消息' }}</div>
+            <div class="last">
+              <span v-if="c.kind === 'subscription'" class="pay">{{ payLabel(c.pay_mode) }}</span>
+              <span v-else-if="c.kind === 'task' && c.schedule_text" class="tag">{{ c.schedule_text }}</span>
+              <span class="lt">{{ plain(c.last_message) || '还没有消息' }}</span>
+            </div>
           </div>
         </RouterLink>
+        <p v-if="q && !convs.length" class="none">没有找到“{{ q }}”</p>
         <div v-if="store.convsLoaded && !store.convs.length" class="none">
           <p>还没有会话</p>
           <button class="btn pri" @click="create"><Icon name="plus" :size="18" />和小墨聊聊</button>
@@ -71,7 +90,7 @@ onMounted(() => {
       </div>
       <div class="dock">
         <button class="round" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
-        <div class="search"><Icon name="search" />搜索会话和结果</div>
+        <label class="search"><Icon name="search" /><input v-model="q" placeholder="搜索会话和结果" aria-label="搜索会话和结果"></label>
       </div>
     </section>
     <section class="detail-pane"><RouterView :key="route.fullPath" /></section>
@@ -104,7 +123,14 @@ onMounted(() => {
 .conv .name { font-weight:600; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
 .conv .time { font-size:12px; color:var(--text-3); flex:none; }
 .none { text-align:center; color:var(--text-3); padding:32px 16px; display:flex; flex-direction:column; align-items:center; gap:12px; }
-.conv .last { color:var(--text-3); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.conv .last { color:var(--text-3); font-size:14px; display:flex; gap:6px; align-items:center; min-width:0; }
+.conv .last .lt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.conv .last .tag, .conv .last .pay { flex:none; }
+.conv.sub { box-shadow:inset 3px 0 0 var(--p); }
+.av { position:relative; flex:none; }
+.kb { position:absolute; right:-2px; bottom:-2px; width:20px; height:20px; border-radius:50%; display:grid; place-items:center; background:var(--accent); color:var(--on-accent); border:2px solid var(--bg); }
+.kb.subscription { background:var(--p); }
+.search input { flex:1; min-width:0; width:0; background:none; border:0; outline:none; color:var(--text); font:inherit; }
 .dock { position:absolute; left:0; right:0; bottom:0; padding:12px 18px 22px; display:flex; gap:12px; background:linear-gradient(transparent,var(--bg) 35%); }
 .dock .round { width:52px; height:52px; }
 @media (max-width:899px) { .grid { display:none; } }

@@ -213,3 +213,7 @@ pub async fn usage_overview(
 ) -> AppResult<Json<api::UsageOverview>> {
     Ok(Json(quota::overview(&s, q.days.unwrap_or(30)).await?))
 }
+
+pub async fn model_options(State(s): S, _u: CurrentUser) -> AppResult<Json<Vec<api::ModelOption>>> {
+    Ok(Json(crate::providers::options(&s).await?))
+}

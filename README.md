@@ -40,6 +40,20 @@ Rust（Axum、SeaORM + SQLite、apalis、Rig）· Tauri 2 · Vue 3 + Vite · Age
 | 设置中心，有一项未保存（深色，电脑） | 用户管理（浅色，电脑） |
 | ![](docs/screenshots/app/settings-dark-desktop.png) | ![](docs/screenshots/app/users-light-desktop.png) |
 
+### 定时任务与共享能力（1.2–1.4）
+
+由 `node tools/app-shot-12.js http://127.0.0.1:8080 docs/screenshots/app12` 生成（演示数据，模型为本机模拟服务 `tools/mock-llm.js`）。
+
+| 会话列表：定时与订阅色标（浅色，电脑） | 发现：分类、出钱方式筛选（浅色，电脑） |
+| --- | --- |
+| ![](docs/screenshots/app12/home12-light-desktop.png) | ![](docs/screenshots/app12/discover-light-desktop.png) |
+| 发现（深色，手机） | 结果库（深色，手机） |
+| ![](docs/screenshots/app12/discover-dark-mobile.png) | ![](docs/screenshots/app12/results-dark-mobile.png) |
+| 定时任务编辑（浅色，电脑） | 用量总览（深色，电脑） |
+| ![](docs/screenshots/app12/task-edit-light-desktop.png) | ![](docs/screenshots/app12/overview-dark-desktop.png) |
+| 技能（浅色，手机） | 订阅会话（深色，手机） |
+| ![](docs/screenshots/app12/skills-light-mobile.png) | ![](docs/screenshots/app12/sub-chat-dark-mobile.png) |
+
 ## 本地开发
 
 ```sh

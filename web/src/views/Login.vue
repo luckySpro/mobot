@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Mascot from '../components/Mascot.vue'
@@ -75,16 +76,16 @@ async function submit() {
       <form class="card" @submit.prevent="submit">
         <label class="input">
           <Icon name="users" :size="18" />
-          <input v-model="username" placeholder="用户名" aria-label="用户名" autocomplete="username" autocapitalize="off" autofocus>
+          <input v-model="username" :placeholder="t('username')" :aria-label="t('username')" autocomplete="username" autocapitalize="off" autofocus>
         </label>
         <label class="input">
           <Icon name="key" :size="18" />
-          <input v-model="password" :type="show ? 'text' : 'password'" placeholder="密码" aria-label="密码" autocomplete="current-password">
+          <input v-model="password" :type="show ? 'text' : 'password'" :placeholder="t('password')" :aria-label="t('password')" autocomplete="current-password">
           <button type="button" class="eye" :aria-label="show ? '隐藏密码' : '显示密码'" @click="show = !show"><Icon name="eye" :size="18" /></button>
         </label>
-        <label class="chk"><input v-model="remember" type="checkbox"> 在这台设备上保持登录</label>
+        <label class="chk"><input v-model="remember" type="checkbox"> {{ t('remember') }}</label>
         <p v-if="error" class="err" role="alert">{{ error }}</p>
-        <button class="btn pri go" :disabled="busy">{{ busy ? '登录中…' : '登录' }}</button>
+        <button class="btn pri go" :disabled="busy">{{ busy ? '…' : t('login') }}</button>
         <p class="foot">账号由管理员创建，忘记密码请联系管理员重置</p>
       </form>
     </section>

@@ -2,7 +2,8 @@
 import { computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
-import { logout, session, setTheme, toast } from '../session'
+import { logout, session, setTheme } from '../session'
+import { i18n, LANGS, setLang, t } from '../i18n'
 import { fmtTokens, loadUsage, store } from '../store'
 
 const router = useRouter()
@@ -15,13 +16,9 @@ const ratio = computed(() => {
 })
 watch(() => session.drawer, (open) => open && loadUsage())
 
-const later = [
-  { icon: 'box', label: '结果库' },
-  { icon: 'spark', label: '技能' },
-  { icon: 'clock', label: '定时任务' },
-]
-function soon(label: string) {
-  toast(`${label}会在后续版本开放`)
+function cycleLang() {
+  const i = LANGS.findIndex((l) => l.id === i18n.lang)
+  setLang(LANGS[(i + 1) % LANGS.length].id)
 }
 async function signOut() {
   await logout()
@@ -36,34 +33,40 @@ async function signOut() {
       <div class="round av">{{ initial }}</div>
       <div class="min">
         <div class="n">{{ session.user?.display_name || session.user?.username }}</div>
-        <div class="r">{{ isAdmin ? '管理员' : '成员' }} · @{{ session.user?.username }}</div>
+        <div class="r">{{ isAdmin ? t('admin') : t('member') }} · @{{ session.user?.username }}</div>
       </div>
       <button class="round sm" aria-label="关闭菜单" @click="session.drawer = false"><Icon name="close" /></button>
     </div>
     <RouterLink :to="{ name: 'usage' }" class="quota" :class="{ warn: store.usage?.warn, out: store.usage?.exhausted }">
-      <div class="h"><span>平台额度</span><span>{{ store.usage?.exhausted ? '已用完' : store.usage?.warn ? '余额偏低' : '' }}</span></div>
+      <div class="h"><span>{{ t('quota') }}</span><span>{{ store.usage?.exhausted ? t('exhausted') : store.usage?.warn ? t('low') : '' }}</span></div>
       <div class="v">{{ store.usage ? fmtTokens(store.usage.balance) : '—' }} <small>token</small></div>
       <div class="bar"><i :style="{ width: ratio * 100 + '%' }" /></div>
       <div class="f"><span>近 24 小时 {{ fmtTokens(store.usage?.used_24h ?? 0) }}</span><span>自有 Key {{ fmtTokens(store.usage?.own_tokens_30d ?? 0) }}</span></div>
-      <span class="buy">充值或兑换</span>
+      <span class="buy">{{ t('topup') }}</span>
     </RouterLink>
     <nav class="nav">
-      <RouterLink :to="{ name: 'discover' }" active-class="on"><Icon name="compass" /><span>发现</span></RouterLink>
-      <button v-for="x in later" :key="x.label" @click="soon(x.label)"><Icon :name="x.icon" /><span>{{ x.label }}</span><span class="meta">即将上线</span></button>
-      <RouterLink :to="{ name: 'usage' }" active-class="on"><Icon name="gauge" /><span>用量与充值</span></RouterLink>
-      <RouterLink :to="{ name: 'keys' }" active-class="on"><Icon name="key" /><span>模型与密钥</span></RouterLink>
+      <RouterLink :to="{ name: 'discover' }" active-class="on"><Icon name="compass" /><span>{{ t('discover') }}</span></RouterLink>
+      <RouterLink :to="{ name: 'tasks' }" active-class="on"><Icon name="clock" /><span>{{ t('tasks') }}</span></RouterLink>
+      <RouterLink :to="{ name: 'results' }" active-class="on"><Icon name="box" /><span>{{ t('results') }}</span></RouterLink>
+      <RouterLink :to="{ name: 'skills' }" active-class="on"><Icon name="spark" /><span>{{ t('skills') }}</span></RouterLink>
+      <RouterLink :to="{ name: 'credentials' }" active-class="on"><Icon name="shield" /><span>{{ t('credentials') }}</span></RouterLink>
+      <hr>
+      <RouterLink :to="{ name: 'usage' }" active-class="on"><Icon name="gauge" /><span>{{ t('usage') }}</span></RouterLink>
+      <RouterLink :to="{ name: 'keys' }" active-class="on"><Icon name="key" /><span>{{ t('keys') }}</span></RouterLink>
       <template v-if="isAdmin">
         <hr>
-        <RouterLink :to="{ name: 'settings' }" active-class="on"><Icon name="sliders" /><span>设置中心</span><span class="tag">管理员</span></RouterLink>
-        <RouterLink :to="{ name: 'users' }" active-class="on"><Icon name="users" /><span>用户管理</span><span class="tag">管理员</span></RouterLink>
-        <RouterLink :to="{ name: 'codes' }" active-class="on"><Icon name="ticket" /><span>兑换码</span><span class="tag">管理员</span></RouterLink>
+        <RouterLink :to="{ name: 'overview' }" active-class="on"><Icon name="gauge" /><span>{{ t('overview') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
+        <RouterLink :to="{ name: 'settings' }" active-class="on"><Icon name="sliders" /><span>{{ t('settings') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
+        <RouterLink :to="{ name: 'users' }" active-class="on"><Icon name="users" /><span>{{ t('users') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
+        <RouterLink :to="{ name: 'codes' }" active-class="on"><Icon name="ticket" /><span>{{ t('codes') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
       </template>
       <hr>
-      <RouterLink :to="{ name: 'devices' }" active-class="on"><Icon name="phone" /><span>我的设备</span></RouterLink>
+      <RouterLink :to="{ name: 'devices' }" active-class="on"><Icon name="phone" /><span>{{ t('devices') }}</span></RouterLink>
       <button @click="setTheme(session.theme === 'dark' ? 'light' : 'dark')">
-        <Icon :name="session.theme === 'dark' ? 'moon' : 'sun'" /><span>外观</span><span class="meta">{{ session.theme === 'dark' ? '深色' : '浅色' }}</span>
+        <Icon :name="session.theme === 'dark' ? 'moon' : 'sun'" /><span>{{ t('appearance') }}</span><span class="meta">{{ session.theme === 'dark' ? t('dark') : t('light') }}</span>
       </button>
-      <button @click="signOut"><Icon name="out" /><span>退出登录</span></button>
+      <button @click="cycleLang"><Icon name="globe" /><span>{{ t('language') }}</span><span class="meta">{{ LANGS.find((l) => l.id === i18n.lang)?.label }}</span></button>
+      <button @click="signOut"><Icon name="out" /><span>{{ t('signout') }}</span></button>
     </nav>
   </aside>
 </template>

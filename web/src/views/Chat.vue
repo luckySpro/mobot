@@ -3,9 +3,10 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
-import { del, get, streamPost, HttpError } from '../api'
+import { del, get, post, streamPost, HttpError } from '../api'
+import { payLabel, t } from '../i18n'
 import { session, toast } from '../session'
-import { fmtTokens, loadConvs, loadUsage, store } from '../store'
+import { errText, fmtTokens, loadConvs, loadUsage, store } from '../store'
 import { renderMarkdown } from '../md'
 import type { Message } from '../api/types/Message'
 import type { ChatEvent } from '../api/types/ChatEvent'
@@ -52,9 +53,31 @@ async function load() {
   }
 }
 
+const subtitle = computed(() => {
+  const c = conv.value
+  if (!c) return '小墨 · 通用助手'
+  if (c.kind === 'task') return `定时任务 · ${c.schedule_text ?? ''}`
+  if (c.kind === 'subscription') return `订阅 · ${c.schedule_text ?? ''}`
+  return '小墨 · 通用助手'
+})
+async function runNow() {
+  const tid = conv.value?.task_id
+  if (!tid) return
+  try {
+    await post(`/tasks/${tid}/run`, { model_id: null })
+    toast('已开始运行，结果稍后出现在这里')
+    setTimeout(async () => {
+      msgs.value = await get<Message[]>(`/conversations/${id}/messages`)
+      scrollDown()
+    }, 5000)
+  } catch (e) {
+    toast(errText(e, '运行失败'))
+  }
+}
+
 function meta(m: Message): string {
   if (m.role !== 'assistant' || m.status !== 'done') return ''
-  const parts = [m.model ?? '']
+  const parts = [m.kind === 'result' ? '定时结果' : '', m.model ?? '']
   if (m.input_tokens != null) parts.push(`${fmtTokens((m.input_tokens ?? 0) + (m.output_tokens ?? 0))} token`)
   if (m.key_source === 'own') parts.push(m.charged ? `自有 Key · 扣 ${fmtTokens(m.charged)}` : '自有 Key · 不扣额度')
   else if (m.charged != null) parts.push(`扣 ${fmtTokens(m.charged)}`)
@@ -131,8 +154,13 @@ onMounted(load)
   <div class="page">
     <div class="chead">
       <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
-      <Mascot name="mo" :size="36" />
-      <div class="t"><div class="n">{{ conv?.title ?? '小墨' }}</div><div class="s">小墨 · 通用助手</div></div>
+      <Mascot :name="conv?.kind === 'subscription' ? 'yun' : 'mo'" :size="36" />
+      <div class="t"><div class="n">{{ conv?.title ?? '小墨' }}</div><div class="s">{{ subtitle }}</div></div>
+      <span v-if="conv?.kind === 'subscription'" class="pay" :data-pay="conv.pay_mode">{{ payLabel(conv.pay_mode) }}</span>
+      <template v-if="conv?.kind === 'task' && conv.task_id">
+        <button class="round sm" aria-label="立即运行" @click="runNow"><Icon name="play" :size="18" /></button>
+        <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" aria-label="任务设置"><Icon name="sliders" :size="18" /></RouterLink>
+      </template>
       <button class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? '再点一次确认删除' : '删除会话'" @click="remove">
         <span v-if="confirmDelete" class="cf">确认删除</span><Icon v-else name="trash" :size="20" />
       </button>
@@ -146,7 +174,8 @@ onMounted(load)
             你好，{{ session.user?.display_name || session.user?.username }}。我是小墨，有什么想问的、想让我定时帮你做的，直接说就好。
           </div></div></div>
           <template v-for="m in msgs" :key="m.id">
-            <div v-if="m.role === 'user'" class="me-msg">{{ m.content }}</div>
+            <div v-if="m.kind === 'notice'" class="notice">{{ m.content }}</div>
+            <div v-else-if="m.role === 'user'" class="me-msg">{{ m.content }}</div>
             <div v-else class="bot">
               <Mascot name="mo" :size="32" />
               <div class="col">
@@ -172,7 +201,7 @@ onMounted(load)
     </div>
     <div v-if="!notFound" class="composer"><div class="box">
       <textarea
-        ref="input" v-model="draft" rows="1" placeholder="发消息给小墨" aria-label="消息"
+        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'chat' || !conv ? t('send') + '（输入 / 使用技能）' : '对结果追问'" aria-label="消息"
         @input="autosize" @keydown="onKey"
       />
       <button class="send" aria-label="发送" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
@@ -192,6 +221,8 @@ onMounted(load)
 .col { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
 .txt { overflow-wrap:anywhere; }
 .meta { font-size:11px; color:var(--text-3); }
+.notice { align-self:center; max-width:90%; text-align:center; font-size:12px; color:var(--text-3); background:var(--raise); padding:6px 12px; border-radius:12px; overflow-wrap:anywhere; }
+.chead .pay { flex:none; }
 .md :deep(p) { margin:0 0 8px; }
 .md :deep(p:last-child) { margin-bottom:0; }
 .md :deep(p.h) { font-weight:700; margin-top:6px; }

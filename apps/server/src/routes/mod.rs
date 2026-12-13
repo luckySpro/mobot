@@ -115,6 +115,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/egress-log", get(work::egress_log))
         .route("/admin/usage-overview", get(work::usage_overview))
+        .route("/models", get(work::model_options))
         .fallback(|| async { AppError::NotFound });
 
     Router::new()

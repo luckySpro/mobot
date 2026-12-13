@@ -562,3 +562,30 @@ pub async fn probe_own_key(state: &AppState, user: &CurrentUser) -> AppResult<ap
     };
     Ok(probe(state, &t).await)
 }
+
+/// 可用的平台模型（只给名字和倍率，不含厂商信息）。
+pub async fn options(state: &AppState) -> AppResult<Vec<api::ModelOption>> {
+    #[derive(FromQueryResult)]
+    struct R {
+        id: i64,
+        label: String,
+        multiplier_milli: i64,
+        is_default: bool,
+    }
+    let rows: Vec<R> = all(
+        &state.db.read,
+        "SELECT m.id, m.label, m.multiplier_milli, m.is_default FROM models m JOIN providers p ON p.id = m.provider_id
+         WHERE m.enabled = 1 AND p.enabled = 1 AND p.api_key <> '' ORDER BY m.is_default DESC, m.label",
+        vec![],
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| api::ModelOption {
+            id: r.id,
+            label: r.label,
+            multiplier: quota::multiplier_text(r.multiplier_milli),
+            is_default: r.is_default,
+        })
+        .collect())
+}

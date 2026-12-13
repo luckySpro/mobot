@@ -1,0 +1,78 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import Icon from '../components/Icon.vue'
+import { get } from '../api'
+import { relTime, statusText } from '../store'
+import { toast } from '../session'
+import { t } from '../i18n'
+import type { Task } from '../api/types/Task'
+
+const list = ref<Task[] | null>(null)
+onMounted(async () => {
+  try {
+    list.value = await get<Task[]>('/tasks')
+  } catch {
+    list.value = []
+    toast('加载失败')
+  }
+})
+const ideas = [
+  { title: '每日早报', prompt: '整理过去 24 小时 AI 领域最重要的 10 条新闻，每条一句话说明为什么重要，附来源链接。', time: '09:00', web: true },
+  { title: '周报草稿', prompt: '根据我这周在会话里提到的工作，起草一份简洁的周报：完成、进行中、下周计划、需要的支持。', time: '17:00', web: false },
+  { title: '汇率提醒', prompt: '查询美元兑新台币的最新汇率，和昨天比较，低于 31 时在第一行写“提醒：已低于 31”。', time: '10:00', web: true },
+]
+function ideaQuery(i: (typeof ideas)[number]) {
+  return { title: i.title, prompt: i.prompt, time: i.time, web: i.web ? '1' : '' }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="chead">
+      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <div class="t"><div class="n">{{ t('tasks') }}</div><div class="s">到点自动运行，结果发到对应会话</div></div>
+      <RouterLink :to="{ name: 'task', params: { id: 'new' } }" class="btn pri"><Icon name="plus" :size="18" />新建</RouterLink>
+    </div>
+    <div class="pbody"><div class="in">
+      <p v-if="!list" class="empty">加载中…</p>
+      <template v-else-if="list.length">
+        <div class="group">
+          <RouterLink v-for="x in list" :key="x.id" :to="{ name: 'task', params: { id: x.id } }" class="item link">
+            <span class="ic" :class="{ off: !x.enabled }"><Icon name="clock" :size="20" /></span>
+            <div class="l">
+              <div class="k">{{ x.title }} <span v-if="x.share_id" class="tag">已分享</span> <span v-if="!x.enabled" class="tag">已暂停</span></div>
+              <div class="d">{{ x.schedule_text }}<template v-if="x.skill_name"> · 技能 {{ x.skill_name }}</template><template v-if="x.use_web"> · 联网</template>
+                <template v-if="x.next_run_at"> · 下次 {{ new Date(x.next_run_at).toLocaleString('zh-CN', { timeZone: x.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) }}</template></div>
+            </div>
+            <span v-if="x.last_status" class="status" :class="x.last_status">{{ statusText[x.last_status] ?? x.last_status }}<template v-if="x.last_run_at"> · {{ relTime(x.last_run_at) }}</template></span>
+          </RouterLink>
+        </div>
+      </template>
+      <div v-else class="none">
+        <p class="big">还没有定时任务</p>
+        <p class="muted">定好时间和要做的事，小墨会按时运行，把结果发到任务会话里。也可以分享到“发现”，让别人订阅。</p>
+      </div>
+      <div class="gtitle">从这些开始</div>
+      <div class="ideas">
+        <RouterLink v-for="i in ideas" :key="i.title" :to="{ name: 'task', params: { id: 'new' }, query: ideaQuery(i) }" class="idea">
+          <b>{{ i.title }}</b><span>每天 {{ i.time }}{{ i.web ? ' · 联网' : '' }}</span><small>{{ i.prompt }}</small>
+        </RouterLink>
+      </div>
+    </div></div>
+  </div>
+</template>
+
+<style scoped>
+.round.sm { color:var(--text-2); }
+.link { color:inherit; text-decoration:none; }
+.link:hover { background:var(--raise); }
+.ic { width:40px; height:40px; border-radius:12px; display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); flex:none; }
+.ic.off { background:var(--raise); color:var(--text-3); }
+.none { text-align:center; padding:36px 20px 28px; }
+.none .big { font-weight:600; font-size:17px; margin-bottom:6px; }
+.ideas { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+@media (max-width:640px) { .ideas { grid-template-columns:minmax(0,1fr); } }
+.idea { display:flex; flex-direction:column; gap:4px; padding:14px; border-radius:16px; background:var(--surface); border:1px solid var(--line); color:inherit; text-decoration:none; min-width:0; }
+.idea span { font-size:12px; color:var(--accent); }
+.idea small { font-size:12px; color:var(--text-3); line-height:1.45; overflow-wrap:anywhere; }
+</style>
