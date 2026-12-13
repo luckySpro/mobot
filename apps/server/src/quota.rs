@@ -207,6 +207,18 @@ pub async fn summary(state: &AppState, user_id: i64, recent: u64) -> AppResult<a
     })
 }
 
+/// 余额低于这条线时提醒：累计获得额度 × quota.warn_ratio%。
+pub async fn warn_line(state: &AppState, user_id: i64) -> AppResult<i64> {
+    let total_granted = scalar(
+        &state.db.read,
+        "SELECT COALESCE(SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind <> 'usage' AND delta > 0",
+        vec![user_id.into()],
+    )
+    .await?;
+    let ratio = settings::get_i64(state, "quota.warn_ratio").await?;
+    Ok(total_granted * ratio / 100)
+}
+
 /// 管理员加减额度。
 pub async fn adjust(
     state: &AppState,
@@ -457,6 +469,70 @@ pub async fn redeem(state: &AppState, user: &CurrentUser, code: &str) -> AppResu
     txn.commit().await?;
     tracing::info!(user = %user.user.username, amount = c.amount, "兑换额度");
     Ok(c.amount)
+}
+
+/// 管理员用量总览：最近 `days` 天，按用户、模型、日期汇总。
+pub async fn overview(state: &AppState, days: u32) -> AppResult<api::UsageOverview> {
+    let days = days.clamp(1, 365);
+    let since = ago(i64::from(days) * 86_400);
+    let db = &state.db.read;
+    #[derive(FromQueryResult)]
+    struct R {
+        key: String,
+        calls: i64,
+        tokens: i64,
+        charged: i64,
+    }
+    let group = |expr: &'static str, join: &'static str, order: &'static str| {
+        let since = since.clone();
+        async move {
+            let rows: Vec<R> = all(
+                db,
+                &format!(
+                    "SELECT {expr} AS key, COUNT(*) AS calls,
+                            COALESCE(SUM(COALESCE(l.input_tokens, 0) + COALESCE(l.output_tokens, 0)), 0) AS tokens,
+                            COALESCE(-SUM(l.delta), 0) AS charged
+                     FROM ledger l {join} WHERE l.kind = 'usage' AND l.created_at >= ?
+                     GROUP BY key ORDER BY {order} LIMIT 200"
+                ),
+                vec![since.into()],
+            )
+            .await?;
+            Ok::<_, AppError>(
+                rows.into_iter()
+                    .map(|r| api::UsageRow {
+                        key: r.key,
+                        calls: r.calls,
+                        tokens: r.tokens,
+                        charged: r.charged,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let by_user = group(
+        "u.display_name || '（' || u.username || '）'",
+        "JOIN users u ON u.id = l.user_id",
+        "tokens DESC",
+    )
+    .await?;
+    let by_model = group("COALESCE(l.model, '未知')", "", "tokens DESC").await?;
+    let by_day = group("substr(l.created_at, 1, 10)", "", "key DESC").await?;
+    let platform_paid = scalar(
+        db,
+        "SELECT COALESCE(SUM(cost), 0) AS v FROM runs WHERE pay_mode = 'platform' AND status = 'done' AND started_at >= ?",
+        vec![since.clone().into()],
+    )
+    .await?;
+    Ok(api::UsageOverview {
+        days,
+        total_tokens: by_model.iter().map(|r| r.tokens).sum(),
+        total_charged: by_model.iter().map(|r| r.charged).sum(),
+        platform_paid,
+        by_user,
+        by_model,
+        by_day,
+    })
 }
 
 #[cfg(test)]

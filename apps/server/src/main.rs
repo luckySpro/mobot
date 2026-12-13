@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .with_context(|| format!("监听 {bind}"))?;
             tracing::info!(%bind, version = env!("CARGO_PKG_VERSION"), "mobot 已启动");
+            mobot_server::tasks::spawn_scheduler(state.clone());
             axum::serve(
                 listener,
                 app(state).into_make_service_with_connect_info::<SocketAddr>(),

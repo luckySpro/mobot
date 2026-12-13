@@ -1,0 +1,394 @@
+//! 共享能力：把自己的定时任务公开到“发现”，别人订阅后同一次运行的结果分发给所有订阅者（D21）。
+
+use crate::auth::CurrentUser;
+use crate::error::{AppError, AppResult, field};
+use crate::sql::{self, all, exec, one, scalar};
+use crate::{AppState, chat, notify, settings, tasks};
+use mobot_api_types as api;
+use mobot_core::user::Role;
+use sea_orm::{FromQueryResult, TransactionTrait};
+
+pub const PAY_MODES: [&str; 3] = ["split", "owner", "platform"];
+
+pub async fn categories(state: &AppState) -> AppResult<Vec<String>> {
+    Ok(settings::get_string(state, "runtime.share_categories")
+        .await?
+        .split([',', '，'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+#[derive(FromQueryResult)]
+struct Row {
+    id: i64,
+    task_id: i64,
+    owner_id: i64,
+    owner: String,
+    title: String,
+    description: String,
+    category: String,
+    pay_mode: Option<String>,
+    enabled: bool,
+    created_at: String,
+    schedule: String,
+    last_run_at: Option<String>,
+    subscribers: i64,
+    subscribed: i64,
+    avg_cost: Option<i64>,
+}
+
+const SELECT: &str = "SELECT s.id, s.task_id, s.owner_id, u.display_name AS owner, s.title, s.description, s.category,
+    s.pay_mode, s.enabled, s.created_at, t.schedule, t.last_run_at,
+    (SELECT COUNT(*) FROM subscriptions x WHERE x.share_id = s.id) AS subscribers,
+    (SELECT COUNT(*) FROM subscriptions x WHERE x.share_id = s.id AND x.user_id = ?) AS subscribed,
+    (SELECT CAST(AVG(cost) AS INTEGER) FROM (SELECT cost FROM runs r WHERE r.task_id = s.task_id AND r.status = 'done'
+        ORDER BY r.id DESC LIMIT 5)) AS avg_cost
+    FROM shares s JOIN users u ON u.id = s.owner_id JOIN tasks t ON t.id = s.task_id";
+
+fn dto(r: Row, me: i64, default_pay: &str) -> api::Share {
+    api::Share {
+        id: r.id,
+        task_id: r.task_id,
+        owner: r.owner,
+        mine: r.owner_id == me,
+        title: r.title,
+        description: r.description,
+        category: r.category,
+        pay_mode_override: r.pay_mode.is_some(),
+        pay_mode: r.pay_mode.unwrap_or_else(|| default_pay.to_owned()),
+        schedule_text: tasks::describe(&r.schedule),
+        enabled: r.enabled,
+        subscribers: r.subscribers,
+        subscribed: r.subscribed > 0,
+        avg_cost: r.avg_cost,
+        last_run_at: r.last_run_at,
+        created_at: r.created_at,
+    }
+}
+
+async fn get_row(state: &AppState, me: i64, id: i64) -> AppResult<Row> {
+    let r: Option<Row> = one(
+        &state.db.write,
+        &format!("{SELECT} WHERE s.id = ?"),
+        vec![me.into(), id.into()],
+    )
+    .await?;
+    r.ok_or(AppError::NotFound)
+}
+
+pub async fn get(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Share> {
+    let r = get_row(state, user.user.id, id).await?;
+    if !r.enabled && r.owner_id != user.user.id && user.role != Role::Admin {
+        return Err(AppError::NotFound);
+    }
+    let dp = chat::default_pay_mode(state).await?;
+    Ok(dto(r, user.user.id, &dp))
+}
+
+/// 发现页：分类、全局默认出钱方式和全部能力。筛选、排序在前端做（数量在千级以内）。
+pub async fn discover(state: &AppState, user: &CurrentUser) -> AppResult<api::DiscoverPage> {
+    let admin = user.role == Role::Admin;
+    let rows: Vec<Row> = all(
+        &state.db.read,
+        &format!(
+            "{SELECT} WHERE s.enabled = 1 OR s.owner_id = ? OR ? ORDER BY s.id DESC LIMIT 1000"
+        ),
+        vec![user.user.id.into(), user.user.id.into(), admin.into()],
+    )
+    .await?;
+    let dp = chat::default_pay_mode(state).await?;
+    Ok(api::DiscoverPage {
+        categories: categories(state).await?,
+        default_pay_mode: dp.clone(),
+        items: rows
+            .into_iter()
+            .map(|r| dto(r, user.user.id, &dp))
+            .collect(),
+    })
+}
+
+async fn check_fields(
+    state: &AppState,
+    i: &api::ShareInput,
+) -> AppResult<(String, String, String)> {
+    let title = i.title.trim();
+    if title.is_empty() || title.chars().count() > 40 {
+        return Err(field("title", "名称需要 1–40 个字"));
+    }
+    let desc = i.description.trim();
+    if desc.chars().count() > 300 {
+        return Err(field("description", "简介请控制在 300 字以内"));
+    }
+    let cat = i.category.trim();
+    if !categories(state).await?.iter().any(|c| c == cat) {
+        return Err(field("category", "请选择一个分类"));
+    }
+    Ok((title.into(), desc.into(), cat.into()))
+}
+
+pub async fn publish(
+    state: &AppState,
+    user: &CurrentUser,
+    i: &api::ShareInput,
+) -> AppResult<api::Share> {
+    let (title, desc, cat) = check_fields(state, i).await?;
+    let owner = scalar(
+        &state.db.read,
+        "SELECT COUNT(*) AS v FROM tasks WHERE id = ? AND user_id = ?",
+        vec![i.task_id.into(), user.user.id.into()],
+    )
+    .await?;
+    if owner == 0 {
+        return Err(field("task_id", "只能分享自己的定时任务"));
+    }
+    let now = sql::now();
+    let r = exec(
+        &state.db.write,
+        "INSERT INTO shares (owner_id, task_id, title, description, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (task_id) DO NOTHING",
+        vec![user.user.id.into(), i.task_id.into(), title.into(), desc.into(), cat.into(), now.clone().into(), now.into()],
+    )
+    .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::Conflict("这个任务已经分享过了".into()));
+    }
+    get(state, user, r.last_insert_id() as i64).await
+}
+
+async fn mine(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<Row> {
+    let r = get_row(state, user.user.id, id).await?;
+    if r.owner_id != user.user.id {
+        return Err(AppError::NotFound);
+    }
+    Ok(r)
+}
+
+pub async fn update_mine(
+    state: &AppState,
+    user: &CurrentUser,
+    id: i64,
+    i: &api::ShareInput,
+) -> AppResult<api::Share> {
+    mine(state, user, id).await?;
+    let (title, desc, cat) = check_fields(state, i).await?;
+    exec(
+        &state.db.write,
+        "UPDATE shares SET title = ?, description = ?, category = ?, updated_at = ? WHERE id = ?",
+        vec![
+            title.clone().into(),
+            desc.into(),
+            cat.into(),
+            sql::now().into(),
+            id.into(),
+        ],
+    )
+    .await?;
+    exec(
+        &state.db.write,
+        "UPDATE conversations SET title = ? WHERE share_id = ? AND kind = 'subscription'",
+        vec![title.into(), id.into()],
+    )
+    .await?;
+    get(state, user, id).await
+}
+
+/// 在订阅者会话里说明已停止分享，并解除订阅（会话保留，便于看历史结果）。
+pub async fn notify_unpublished(state: &AppState, share_id: i64) -> AppResult<()> {
+    #[derive(FromQueryResult)]
+    struct S {
+        conversation_id: i64,
+    }
+    let subs: Vec<S> = all(
+        &state.db.read,
+        "SELECT conversation_id FROM subscriptions WHERE share_id = ?",
+        vec![share_id.into()],
+    )
+    .await?;
+    for s in subs {
+        notify::notice(
+            state,
+            s.conversation_id,
+            "分享者已停止分享这个能力，之后不会再收到更新。",
+        )
+        .await?;
+        exec(
+            &state.db.write,
+            "UPDATE conversations SET share_id = NULL, kind = 'chat' WHERE id = ?",
+            vec![s.conversation_id.into()],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn unpublish(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<()> {
+    let r = get_row(state, user.user.id, id).await?;
+    if r.owner_id != user.user.id && user.role != Role::Admin {
+        return Err(AppError::NotFound);
+    }
+    notify_unpublished(state, id).await?;
+    exec(
+        &state.db.write,
+        "DELETE FROM shares WHERE id = ?",
+        vec![id.into()],
+    )
+    .await?;
+    Ok(())
+}
+
+/// 管理员：单独设置出钱方式、上下架、改分类。
+pub async fn admin_update(
+    state: &AppState,
+    admin: &CurrentUser,
+    id: i64,
+    i: &api::ShareAdminInput,
+) -> AppResult<api::Share> {
+    get_row(state, admin.user.id, id).await?;
+    if let Some(m) = &i.pay_mode
+        && !PAY_MODES.contains(&m.as_str())
+    {
+        return Err(field("pay_mode", "出钱方式只能是 split、owner 或 platform"));
+    }
+    if let Some(c) = &i.category
+        && !categories(state).await?.iter().any(|x| x == c)
+    {
+        return Err(field("category", "分类不存在"));
+    }
+    exec(
+        &state.db.write,
+        "UPDATE shares SET pay_mode = ?, enabled = ?, category = COALESCE(?, category), updated_at = ? WHERE id = ?",
+        vec![i.pay_mode.clone().into(), i.enabled.into(), i.category.clone().into(), sql::now().into(), id.into()],
+    )
+    .await?;
+    get(state, admin, id).await
+}
+
+/// 订阅：建一个订阅会话，之后每次运行的结果都发到这里。
+pub async fn subscribe(
+    state: &AppState,
+    user: &CurrentUser,
+    id: i64,
+) -> AppResult<api::Conversation> {
+    let r = get_row(state, user.user.id, id).await?;
+    if !r.enabled {
+        return Err(AppError::NotFound);
+    }
+    if r.owner_id == user.user.id {
+        return Err(AppError::Conflict(
+            "这是你自己分享的能力，结果已经在你的任务会话里".into(),
+        ));
+    }
+    if r.subscribed > 0 {
+        return Err(AppError::Conflict("已经订阅过了".into()));
+    }
+    let now = sql::now();
+    let txn = state.db.write.begin().await?;
+    let conv = exec(
+        &txn,
+        "INSERT INTO conversations (user_id, assistant, title, kind, share_id, created_at, updated_at) VALUES (?, 'mo', ?, 'subscription', ?, ?, ?)",
+        vec![user.user.id.into(), r.title.clone().into(), id.into(), now.clone().into(), now.clone().into()],
+    )
+    .await?
+    .last_insert_id() as i64;
+    exec(
+        &txn,
+        "INSERT INTO subscriptions (share_id, user_id, conversation_id, created_at) VALUES (?, ?, ?, ?)",
+        vec![id.into(), user.user.id.into(), conv.into(), now.into()],
+    )
+    .await?;
+    txn.commit().await?;
+    // 把最近一次结果先放进去，订阅后马上有内容可看。
+    #[derive(FromQueryResult)]
+    struct Last {
+        id: i64,
+        content: String,
+        model: Option<String>,
+    }
+    let last: Option<Last> = one(
+        &state.db.read,
+        "SELECT id, content, model FROM runs WHERE task_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1",
+        vec![r.task_id.into()],
+    )
+    .await?;
+    if let Some(l) = last {
+        exec(
+            &state.db.write,
+            "INSERT INTO messages (conversation_id, role, content, status, model, charged, kind, run_id, created_at)
+             VALUES (?, 'assistant', ?, 'done', ?, 0, 'result', ?, ?)",
+            vec![conv.into(), l.content.into(), l.model.into(), l.id.into(), sql::now().into()],
+        )
+        .await?;
+    }
+    notify::notice(
+        state,
+        conv,
+        &format!(
+            "已订阅“{}”（{}）。之后每次更新会自动发到这里。",
+            r.title,
+            tasks::describe(&r.schedule)
+        ),
+    )
+    .await?;
+    chat::owned(state, user, conv).await
+}
+
+/// 复制成自己的任务：之后可以随意修改，单独运行、自己付费。
+pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Task> {
+    let r = get_row(state, user.user.id, id).await?;
+    if !r.enabled && r.owner_id != user.user.id {
+        return Err(AppError::NotFound);
+    }
+    #[derive(FromQueryResult)]
+    struct T {
+        prompt: String,
+        schedule: String,
+        timezone: String,
+        use_web: bool,
+        skill_name: Option<String>,
+        skill_desc: Option<String>,
+        skill_body: Option<String>,
+    }
+    let t: T = one(
+        &state.db.read,
+        "SELECT t.prompt, t.schedule, t.timezone, t.use_web, k.name AS skill_name, k.description AS skill_desc, k.body AS skill_body
+         FROM tasks t LEFT JOIN skills k ON k.id = t.skill_id WHERE t.id = ?",
+        vec![r.task_id.into()],
+    )
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let skill_id = match (t.skill_name, t.skill_body) {
+        (Some(name), Some(body)) => Some(
+            crate::skills::insert_copy(
+                state,
+                user.user.id,
+                &name,
+                t.skill_desc.as_deref().unwrap_or(""),
+                &body,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+    let sched: mobot_core::schedule::Schedule =
+        serde_json::from_str(&t.schedule).map_err(|e| AppError::Internal(e.into()))?;
+    let spec: api::ScheduleSpec =
+        serde_json::from_value(serde_json::to_value(&sched).unwrap_or_default())
+            .map_err(|e| AppError::Internal(e.into()))?;
+    tasks::create(
+        state,
+        user,
+        &api::TaskInput {
+            title: format!("{}（副本）", r.title).chars().take(40).collect(),
+            prompt: t.prompt,
+            skill_id,
+            schedule: spec,
+            timezone: Some(t.timezone),
+            enabled: false,
+            use_web: t.use_web,
+            notify_url: None,
+        },
+    )
+    .await
+}

@@ -1,6 +1,7 @@
 //! mobot 领域核心：只放规则与数据定义，不做 IO。
 
 pub mod quota;
+pub mod schedule;
 pub mod settings;
 pub mod user;
 

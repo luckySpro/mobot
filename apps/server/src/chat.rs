@@ -28,21 +28,47 @@ struct ConvRow {
     title: String,
     last_message: Option<String>,
     updated_at: String,
+    kind: String,
+    task_id: Option<i64>,
+    share_id: Option<i64>,
+    share_pay_mode: Option<String>,
+    schedule: Option<String>,
+    timezone: Option<String>,
 }
 
-fn conv_dto(r: ConvRow) -> api::Conversation {
+fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
+    let schedule_text = r.schedule.as_deref().and_then(|s| {
+        serde_json::from_str::<mobot_core::schedule::Schedule>(s)
+            .ok()
+            .map(|sc| sc.describe())
+    });
+    let _ = &r.timezone;
     api::Conversation {
         id: r.id,
         assistant: r.assistant,
         title: r.title,
         last_message: r.last_message.map(|m| m.chars().take(80).collect()),
         updated_at: r.updated_at,
+        pay_mode: r
+            .share_id
+            .map(|_| r.share_pay_mode.unwrap_or_else(|| default_pay.to_owned())),
+        kind: r.kind,
+        task_id: r.task_id,
+        share_id: r.share_id,
+        schedule_text,
     }
 }
 
-const CONV_SELECT: &str = "SELECT c.id, c.assistant, c.title, c.updated_at,
-    (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message
-    FROM conversations c";
+const CONV_SELECT: &str = "SELECT c.id, c.assistant, c.title, c.updated_at, c.kind, c.task_id, c.share_id,
+    (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+    s.pay_mode AS share_pay_mode, t.schedule, t.timezone
+    FROM conversations c
+    LEFT JOIN shares s ON s.id = c.share_id
+    LEFT JOIN tasks t ON t.id = COALESCE(c.task_id, s.task_id)";
+
+pub async fn default_pay_mode(state: &AppState) -> AppResult<String> {
+    settings::get_string(state, "runtime.share_pay_mode").await
+}
 
 pub async fn list(state: &AppState, user: &CurrentUser) -> AppResult<Vec<api::Conversation>> {
     let rows: Vec<ConvRow> = all(
@@ -53,10 +79,11 @@ pub async fn list(state: &AppState, user: &CurrentUser) -> AppResult<Vec<api::Co
         vec![user.user.id.into()],
     )
     .await?;
-    Ok(rows.into_iter().map(conv_dto).collect())
+    let dp = default_pay_mode(state).await?;
+    Ok(rows.into_iter().map(|r| conv_dto(r, &dp)).collect())
 }
 
-async fn owned(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Conversation> {
+pub async fn owned(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Conversation> {
     let r: Option<ConvRow> = one(
         &state.db.read,
         &format!("{CONV_SELECT} WHERE c.id = ? AND c.user_id = ?"),
@@ -64,7 +91,8 @@ async fn owned(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::
     )
     .await?;
     // 别人的会话和不存在的会话一样返回 404，不泄露是否存在。
-    r.map(conv_dto).ok_or(AppError::NotFound)
+    let dp = default_pay_mode(state).await?;
+    r.map(|r| conv_dto(r, &dp)).ok_or(AppError::NotFound)
 }
 
 pub async fn create(
@@ -117,6 +145,8 @@ struct MsgRow {
     output_tokens: Option<i64>,
     charged: Option<i64>,
     created_at: String,
+    kind: String,
+    run_id: Option<i64>,
 }
 
 fn msg_dto(r: MsgRow) -> api::Message {
@@ -139,10 +169,12 @@ fn msg_dto(r: MsgRow) -> api::Message {
         output_tokens: r.output_tokens,
         charged: r.charged,
         created_at: r.created_at,
+        kind: r.kind,
+        run_id: r.run_id,
     }
 }
 
-const MSG_COLS: &str = "id, role, content, status, model, key_source, input_tokens, output_tokens, charged, created_at";
+const MSG_COLS: &str = "id, role, content, status, model, key_source, input_tokens, output_tokens, charged, created_at, kind, run_id";
 
 async fn message(state: &AppState, id: i64) -> AppResult<api::Message> {
     let r: Option<MsgRow> = one(
@@ -184,6 +216,16 @@ pub async fn send(
         return Err(field("content", "消息太长，请控制在 2 万字以内"));
     }
     let c = owned(state, user, conv).await?;
+    // “/技能名 问题”：用该技能的说明作为本次的系统提示。
+    let skill = crate::skills::from_message(state, user.user.id, content).await?;
+    let mut system = system_prompt(&c.assistant).to_owned();
+    let question = match &skill {
+        Some((name, body, q)) => {
+            system.push_str(&format!("\n\n这次按用户的技能“{name}”来做：\n{body}"));
+            q.as_str()
+        }
+        None => content,
+    };
     let route = providers::route_for(state, user.user.id).await?;
     if route.deduct {
         quota::ensure_can_spend(state, user.user.id).await?;
@@ -200,7 +242,7 @@ pub async fn send(
     }
     let hist: Vec<H> = all(
         &state.db.read,
-        "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE conversation_id = ? AND status = 'done' ORDER BY id DESC LIMIT ?) ORDER BY id",
+        "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE conversation_id = ? AND status = 'done' AND kind != 'notice' ORDER BY id DESC LIMIT ?) ORDER BY id",
         vec![conv.into(), history_n.into()],
     )
     .await?;
@@ -226,11 +268,11 @@ pub async fn send(
     match turns.last_mut() {
         Some(last) if last.role == "user" => {
             last.content.push_str("\n\n");
-            last.content.push_str(content);
+            last.content.push_str(question);
         }
         _ => turns.push(Turn {
             role: "user",
-            content: content.into(),
+            content: question.into(),
         }),
     }
 
@@ -283,7 +325,7 @@ pub async fn send(
     let job = Job {
         state: state.clone(),
         user_id: user.user.id,
-        assistant: c.assistant,
+        system,
         asst_id,
         route,
         turns,
@@ -297,7 +339,7 @@ pub async fn send(
 struct Job {
     state: AppState,
     user_id: i64,
-    assistant: String,
+    system: String,
     asst_id: i64,
     route: Route,
     turns: Vec<Turn>,
@@ -311,7 +353,7 @@ impl Job {
         let result = llm::stream_chat(
             &self.state.http,
             &self.route.target,
-            system_prompt(&self.assistant),
+            &self.system,
             &self.turns,
             self.max_tokens,
             self.timeout,
@@ -349,7 +391,7 @@ impl Job {
                             .iter()
                             .map(|t| rules::estimate_tokens(&t.content))
                             .sum::<i64>()
-                            + rules::estimate_tokens(system_prompt(&self.assistant));
+                            + rules::estimate_tokens(&self.system);
                         (
                             llm::Usage {
                                 input,

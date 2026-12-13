@@ -327,6 +327,11 @@ pub async fn route_for(state: &AppState, user_id: i64) -> AppResult<Route> {
             label: o.model,
         });
     }
+    platform_route(state, None).await
+}
+
+/// 平台模型的路线：`model_id` 为空时用默认模型。共享运行和换模型重跑走这里。
+pub async fn platform_route(state: &AppState, model_id: Option<i64>) -> AppResult<Route> {
     #[derive(FromQueryResult)]
     struct R {
         kind: String,
@@ -340,15 +345,19 @@ pub async fn route_for(state: &AppState, user_id: i64) -> AppResult<Route> {
         &state.db.read,
         "SELECT p.kind, p.base_url, p.api_key, m.model, m.label, m.multiplier_milli
          FROM models m JOIN providers p ON p.id = m.provider_id
-         WHERE m.enabled = 1 AND p.enabled = 1 AND p.api_key <> ''
+         WHERE m.enabled = 1 AND p.enabled = 1 AND p.api_key <> '' AND (? IS NULL OR m.id = ?)
          ORDER BY m.is_default DESC, m.id LIMIT 1",
-        vec![],
+        vec![model_id.into(), model_id.into()],
     )
     .await?;
     let r = r.ok_or_else(|| {
-        AppError::Unavailable(
-            "管理员还没有配置可用的模型，请联系管理员，或在“模型与密钥”里填写自己的 Key".into(),
-        )
+        if model_id.is_some() {
+            AppError::Unavailable("所选模型不存在或已停用".into())
+        } else {
+            AppError::Unavailable(
+                "管理员还没有配置可用的模型，请联系管理员，或在“模型与密钥”里填写自己的 Key".into(),
+            )
+        }
     })?;
     Ok(Route {
         target: Target {

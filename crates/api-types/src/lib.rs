@@ -299,6 +299,16 @@ pub struct Conversation {
     pub title: String,
     pub last_message: Option<String>,
     pub updated_at: String,
+    /// chat 普通对话 / task 我的定时任务 / subscription 订阅的共享能力
+    pub kind: String,
+    #[ts(type = "number | null")]
+    pub task_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub share_id: Option<i64>,
+    /// 共享能力的出钱方式（split/owner/platform），色标用。
+    pub pay_mode: Option<String>,
+    /// 定时规则的一句话描述。
+    pub schedule_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -351,6 +361,10 @@ pub struct Message {
     #[ts(type = "number | null")]
     pub charged: Option<i64>,
     pub created_at: String,
+    /// chat 对话 / result 定时结果 / notice 系统提醒
+    pub kind: String,
+    #[ts(type = "number | null")]
+    pub run_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -494,4 +508,253 @@ pub struct UserQuota {
     pub balance: i64,
     #[ts(type = "number")]
     pub used_30d: i64,
+}
+
+// ---------- 1.2–1.4：定时任务、共享能力、凭证、技能 ----------
+
+/// 定时规则，与 mobot_core::schedule::Schedule 的 JSON 形状一致。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleSpec {
+    Daily { time: String },
+    Weekdays { time: String },
+    Weekly { time: String, days: Vec<u8> },
+    Interval { minutes: u32 },
+    Once { at: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Task {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub conversation_id: i64,
+    pub title: String,
+    pub prompt: String,
+    #[ts(type = "number | null")]
+    pub skill_id: Option<i64>,
+    pub skill_name: Option<String>,
+    pub schedule: ScheduleSpec,
+    pub schedule_text: String,
+    pub timezone: String,
+    pub enabled: bool,
+    pub use_web: bool,
+    /// 只回显是否设置及掩码。
+    pub notify_hint: Option<String>,
+    pub next_run_at: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    #[ts(type = "number | null")]
+    pub share_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TaskInput {
+    pub title: String,
+    pub prompt: String,
+    #[ts(type = "number | null")]
+    pub skill_id: Option<i64>,
+    pub schedule: ScheduleSpec,
+    /// 不填用设置 runtime.timezone。
+    pub timezone: Option<String>,
+    pub enabled: bool,
+    pub use_web: bool,
+    /// None 保持不变；空字符串清除。
+    pub notify_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RunNowRequest {
+    /// 换模型重跑：平台模型 id；不填用默认路由。
+    #[ts(type = "number | null")]
+    pub model_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Run {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub task_id: i64,
+    pub task_title: String,
+    pub trigger: String,
+    pub status: String,
+    #[ts(type = "number")]
+    pub attempt: i64,
+    pub model: Option<String>,
+    pub pay_mode: Option<String>,
+    #[ts(type = "number | null")]
+    pub input_tokens: Option<i64>,
+    #[ts(type = "number | null")]
+    pub output_tokens: Option<i64>,
+    #[ts(type = "number | null")]
+    pub cost: Option<i64>,
+    #[ts(type = "number")]
+    pub recipients: i64,
+    #[ts(type = "number")]
+    pub fetches: i64,
+    pub content: String,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Share {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub task_id: i64,
+    pub owner: String,
+    pub mine: bool,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    /// 实际生效的出钱方式（单独设置优先，否则全局默认）。
+    pub pay_mode: String,
+    /// 管理员是否单独设置过。
+    pub pay_mode_override: bool,
+    pub schedule_text: String,
+    pub enabled: bool,
+    #[ts(type = "number")]
+    pub subscribers: i64,
+    pub subscribed: bool,
+    /// 最近 5 次运行的平均花费（token）。
+    #[ts(type = "number | null")]
+    pub avg_cost: Option<i64>,
+    pub last_run_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ShareInput {
+    #[ts(type = "number")]
+    pub task_id: i64,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ShareAdminInput {
+    /// None 跟随全局默认。
+    pub pay_mode: Option<String>,
+    pub enabled: bool,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiscoverPage {
+    pub categories: Vec<String>,
+    pub default_pay_mode: String,
+    pub items: Vec<Share>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Credential {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub domain: String,
+    pub header_name: String,
+    pub value_hint: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CredentialInput {
+    pub name: String,
+    pub domain: String,
+    pub header_name: String,
+    /// None 保持原值。
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EgressEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub url: String,
+    #[ts(type = "number | null")]
+    pub status: Option<i64>,
+    pub credential: Option<String>,
+    pub blocked: bool,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Skill {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    /// A 纯提示词 / B 带脚本（v1 不执行脚本） / C 需要外部服务
+    pub class: String,
+    pub source: String,
+    pub source_ref: String,
+    pub warnings: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum SkillImport {
+    /// 粘贴 SKILL.md 全文（可带 frontmatter）。
+    Paste { text: String },
+    /// GitHub 仓库里 SKILL.md 的地址或所在目录。
+    Git { url: String },
+    /// zip 包的 base64。
+    Zip { name: String, data: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillUpdate {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+}
+
+/// 管理员用量总览。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageOverview {
+    pub days: u32,
+    #[ts(type = "number")]
+    pub total_tokens: i64,
+    #[ts(type = "number")]
+    pub total_charged: i64,
+    #[ts(type = "number")]
+    pub platform_paid: i64,
+    pub by_user: Vec<UsageRow>,
+    pub by_model: Vec<UsageRow>,
+    pub by_day: Vec<UsageRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageRow {
+    pub key: String,
+    #[ts(type = "number")]
+    pub calls: i64,
+    #[ts(type = "number")]
+    pub tokens: i64,
+    #[ts(type = "number")]
+    pub charged: i64,
 }

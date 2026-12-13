@@ -353,6 +353,207 @@ impl Parser {
     }
 }
 
+// ---------- 非流式 + 工具调用（定时任务用） ----------
+
+/// 模型可调用的工具。
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+pub trait Tools: Send + Sync {
+    fn specs(&self) -> Vec<ToolSpec>;
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a Value,
+    ) -> futures_util::future::BoxFuture<'a, String>;
+}
+
+pub struct Completion {
+    pub text: String,
+    pub usage: Option<Usage>,
+    pub tool_calls: u32,
+}
+
+async fn post_json(http: &reqwest::Client, t: &Target, body: &Value) -> Result<Value, LlmError> {
+    let mut req = http
+        .post(endpoint(t))
+        .header("content-type", "application/json")
+        .json(body);
+    req = match t.kind {
+        ProviderKind::Openai => req.bearer_auth(&t.api_key),
+        ProviderKind::Anthropic => req
+            .header("x-api-key", &t.api_key)
+            .header("anthropic-version", "2023-06-01"),
+    };
+    let res = req.send().await.map_err(|e| {
+        if e.is_timeout() {
+            LlmError::Timeout
+        } else {
+            LlmError::Network(e.without_url().to_string())
+        }
+    })?;
+    let status = res.status().as_u16();
+    let text = res
+        .text()
+        .await
+        .map_err(|e| LlmError::Network(e.without_url().to_string()))?;
+    if !(200..300).contains(&status) {
+        return Err(match status {
+            401 | 403 => LlmError::Auth(status),
+            429 => LlmError::RateLimited,
+            _ => LlmError::Http {
+                status,
+                message: error_message(&text),
+            },
+        });
+    }
+    serde_json::from_str(&text).map_err(|_| LlmError::Protocol(text.chars().take(120).collect()))
+}
+
+fn add_usage(total: &mut Option<Usage>, kind: ProviderKind, u: &Value) {
+    let (i, o, c) = match kind {
+        ProviderKind::Openai => (
+            u["prompt_tokens"].as_i64(),
+            u["completion_tokens"].as_i64(),
+            u["prompt_tokens_details"]["cached_tokens"]
+                .as_i64()
+                .unwrap_or(0),
+        ),
+        ProviderKind::Anthropic => {
+            let read = u["cache_read_input_tokens"].as_i64().unwrap_or(0);
+            let write = u["cache_creation_input_tokens"].as_i64().unwrap_or(0);
+            (
+                u["input_tokens"].as_i64().map(|x| x + read + write),
+                u["output_tokens"].as_i64(),
+                read,
+            )
+        }
+    };
+    if let (Some(i), Some(o)) = (i, o) {
+        let t = total.get_or_insert_with(Usage::default);
+        t.input += i;
+        t.output += o;
+        t.cached += c;
+    }
+}
+
+/// 一次完整回答：模型要调用工具就执行工具再继续，最多 `max_steps` 轮。usage 为各轮之和。
+#[allow(clippy::too_many_arguments)]
+pub async fn complete(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    prompt: &str,
+    max_tokens: i64,
+    timeout: Duration,
+    tools: Option<&dyn Tools>,
+    max_steps: u32,
+) -> Result<Completion, LlmError> {
+    let fut = async {
+        let specs = tools.map(|x| x.specs()).unwrap_or_default();
+        let mut usage: Option<Usage> = None;
+        let mut calls = 0u32;
+        let mut msgs: Vec<Value> = match t.kind {
+            ProviderKind::Openai => vec![
+                json!({"role": "system", "content": system}),
+                json!({"role": "user", "content": prompt}),
+            ],
+            ProviderKind::Anthropic => vec![json!({"role": "user", "content": prompt})],
+        };
+        for step in 0..=max_steps {
+            let allow_tools = !specs.is_empty() && step < max_steps;
+            let mut body = match t.kind {
+                ProviderKind::Openai => {
+                    json!({"model": t.model, "messages": msgs, "max_tokens": max_tokens})
+                }
+                ProviderKind::Anthropic => {
+                    json!({"model": t.model, "system": system, "messages": msgs, "max_tokens": max_tokens})
+                }
+            };
+            if allow_tools {
+                body["tools"] = match t.kind {
+                    ProviderKind::Openai => specs
+                        .iter()
+                        .map(|s| json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.parameters}}))
+                        .collect(),
+                    ProviderKind::Anthropic => specs
+                        .iter()
+                        .map(|s| json!({"name": s.name, "description": s.description, "input_schema": s.parameters}))
+                        .collect(),
+                };
+            }
+            let v = post_json(http, t, &body).await?;
+            add_usage(&mut usage, t.kind, &v["usage"]);
+            match t.kind {
+                ProviderKind::Openai => {
+                    let m = &v["choices"][0]["message"];
+                    let tc = m["tool_calls"].as_array().cloned().unwrap_or_default();
+                    if tc.is_empty() || !allow_tools {
+                        return Ok(Completion {
+                            text: m["content"].as_str().unwrap_or("").to_owned(),
+                            usage,
+                            tool_calls: calls,
+                        });
+                    }
+                    msgs.push(json!({"role": "assistant", "content": m["content"].clone(), "tool_calls": tc}));
+                    for c in &tc {
+                        let name = c["function"]["name"].as_str().unwrap_or("");
+                        let args: Value = serde_json::from_str(
+                            c["function"]["arguments"].as_str().unwrap_or("{}"),
+                        )
+                        .unwrap_or(Value::Null);
+                        calls += 1;
+                        let out = match tools {
+                            Some(x) => x.call(name, &args).await,
+                            None => "工具不可用".into(),
+                        };
+                        msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
+                    }
+                }
+                ProviderKind::Anthropic => {
+                    let blocks = v["content"].as_array().cloned().unwrap_or_default();
+                    let uses: Vec<&Value> =
+                        blocks.iter().filter(|b| b["type"] == "tool_use").collect();
+                    if uses.is_empty() || !allow_tools {
+                        let text: String = blocks
+                            .iter()
+                            .filter(|b| b["type"] == "text")
+                            .filter_map(|b| b["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("");
+                        return Ok(Completion {
+                            text,
+                            usage,
+                            tool_calls: calls,
+                        });
+                    }
+                    let mut results = vec![];
+                    for u in &uses {
+                        calls += 1;
+                        let name = u["name"].as_str().unwrap_or("");
+                        let out = match tools {
+                            Some(x) => x.call(name, &u["input"]).await,
+                            None => "工具不可用".into(),
+                        };
+                        results.push(
+                            json!({"type": "tool_result", "tool_use_id": u["id"], "content": out}),
+                        );
+                    }
+                    msgs.push(json!({"role": "assistant", "content": blocks}));
+                    msgs.push(json!({"role": "user", "content": results}));
+                }
+            }
+        }
+        Err(LlmError::Protocol("工具调用轮数超出上限".into()))
+    };
+    tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| LlmError::Timeout)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

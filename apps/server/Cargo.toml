@@ -38,6 +38,9 @@ base64 = "0.22"
 futures-util = "0.3.34"
 tokio-stream = "0.1.19"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "http2"] }
+hmac = { version = "0.12", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,678 @@
+//! 1.2–1.4：定时任务、共享能力的三种出钱方式、重试、联网拦截、技能导入。
+#![allow(clippy::unwrap_used)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::routing::post;
+use http_body_util::BodyExt;
+use jiff::Timestamp;
+use mobot_core::user::Role;
+use mobot_server::{AppState, Config, app, sql, tasks, users};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+struct T {
+    app: Router,
+    state: AppState,
+    mock: String,
+    ids: [i64; 3],
+    _dir: tempfile::TempDir,
+}
+
+async fn mock_server() -> String {
+    let ok = || async {
+        axum::Json(json!({
+            "choices": [{"message": {"role": "assistant", "content": "今日早报：一切正常"}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 50}
+        }))
+    };
+    let tool = |axum::Json(body): axum::Json<Value>| async move {
+        let has_result = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool");
+        if has_result {
+            axum::Json(json!({
+                "choices": [{"message": {"role": "assistant", "content": "拿不到内网数据"}}],
+                "usage": {"prompt_tokens": 60, "completion_tokens": 20}
+            }))
+        } else {
+            axum::Json(json!({
+                "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "fetch_url", "arguments": "{\"url\":\"http://127.0.0.1:9/secret\"}"}}
+                ]}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 10}
+            }))
+        }
+    };
+    let router = Router::new()
+        .route("/ok/v1/chat/completions", post(ok))
+        .route("/tool/v1/chat/completions", post(tool))
+        .route(
+            "/fail/v1/chat/completions",
+            post(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{\"error\":{\"message\":\"boom\"}}",
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    format!("http://{addr}")
+}
+
+async fn setup() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open(&Config {
+        data_dir: dir.path().to_path_buf(),
+    })
+    .await
+    .unwrap();
+    let a = users::create(&state, None, "admin", None, "admin-pass-123", Role::Admin)
+        .await
+        .unwrap();
+    let b = users::create(&state, None, "alice", None, "alice-pass-123", Role::Member)
+        .await
+        .unwrap();
+    let c = users::create(&state, None, "bob", None, "bob-pass-1234", Role::Member)
+        .await
+        .unwrap();
+    T {
+        app: app(state.clone()),
+        state,
+        mock: mock_server().await,
+        ids: [a.id, b.id, c.id],
+        _dir: dir,
+    }
+}
+
+impl T {
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "mobot.test");
+        if let Some(t) = token {
+            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let req = match body {
+            Some(v) => b
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(v.to_string())),
+            None => b.body(Body::empty()),
+        }
+        .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let s = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (s, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    async fn login(&self, user: &str, pw: &str) -> String {
+        let (s, v) = self
+            .call(
+                "POST",
+                "/api/auth/login",
+                None,
+                Some(json!({"username": user, "password": pw, "remember": false})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["token"].as_str().unwrap().to_string()
+    }
+
+    async fn provider(&self, admin: &str, path: &str) {
+        let (s, v) = self
+            .call("POST", "/api/admin/providers", Some(admin), Some(json!({
+                "name": path, "kind": "openai", "base_url": format!("{}/{path}/v1", self.mock), "api_key": "sk-test", "enabled": true
+            })))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let pid = v["id"].as_i64().unwrap();
+        let (s, v) = self
+            .call("POST", "/api/admin/models", Some(admin), Some(json!({
+                "provider_id": pid, "model": format!("m-{path}"), "label": format!("模型 {path}"),
+                "multiplier": "1", "enabled": true, "is_default": true
+            })))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+
+    async fn setting(&self, admin: &str, key: &str, value: Value) {
+        let (s, v) = self
+            .call(
+                "PUT",
+                "/api/admin/settings",
+                Some(admin),
+                Some(json!({"changes": [{"key": key, "value": value}]})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+
+    async fn task(&self, token: &str, body: Value) -> Value {
+        let (s, v) = self
+            .call("POST", "/api/tasks", Some(token), Some(body))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        v
+    }
+
+    async fn balance(&self, token: &str) -> i64 {
+        let (_, v) = self.call("GET", "/api/me/usage", Some(token), None).await;
+        v["balance"].as_i64().unwrap()
+    }
+
+    async fn messages(&self, token: &str, conv: i64) -> Vec<Value> {
+        let (s, v) = self
+            .call(
+                "GET",
+                &format!("/api/conversations/{conv}/messages"),
+                Some(token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v.as_array().unwrap().clone()
+    }
+
+    async fn tick(&self, at: Timestamp) -> usize {
+        let hs = tasks::tick(&self.state, at).await.unwrap();
+        let n = hs.len();
+        for h in hs {
+            h.await.unwrap();
+        }
+        n
+    }
+}
+
+fn daily(title: &str) -> Value {
+    json!({"title": title, "prompt": "汇总今天的要闻", "skill_id": null,
+           "schedule": {"kind": "daily", "time": "09:00"}, "timezone": "Asia/Taipei",
+           "enabled": true, "use_web": false, "notify_url": null})
+}
+
+#[tokio::test]
+async fn schedule_runs_once_per_due_time_and_charges() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    assert_eq!(task["schedule_text"], "每天 09:00");
+    let next: Timestamp = task["next_run_at"].as_str().unwrap().parse().unwrap();
+    // 台北 09:00 = UTC 01:00
+    assert!(
+        task["next_run_at"]
+            .as_str()
+            .unwrap()
+            .ends_with("T01:00:00Z")
+    );
+
+    assert_eq!(t.tick(next).await, 1);
+    // 同一个到期时间再检查一次，不会重复运行。
+    assert_eq!(t.tick(next).await, 0);
+
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["status"], "done");
+    assert_eq!(runs[0]["cost"], 150);
+    assert_eq!(runs[0]["trigger"], "schedule");
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 150);
+
+    let msgs = t
+        .messages(&alice, task["conversation_id"].as_i64().unwrap())
+        .await;
+    let r = msgs.iter().find(|m| m["kind"] == "result").unwrap();
+    assert_eq!(r["content"], "今日早报：一切正常");
+    assert_eq!(r["charged"], 150);
+
+    let (_, task2) = t
+        .call(
+            "GET",
+            &format!("/api/tasks/{}", task["id"]),
+            Some(&alice),
+            None,
+        )
+        .await;
+    let next2: Timestamp = task2["next_run_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(next2.duration_since(next).as_hours(), 24);
+    assert_eq!(task2["last_status"], "done");
+
+    // 会话列表里标出是定时任务。
+    let (_, convs) = t
+        .call("GET", "/api/conversations", Some(&alice), None)
+        .await;
+    let c = convs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["task_id"] == task["id"])
+        .unwrap();
+    assert_eq!(c["kind"], "task");
+    assert_eq!(c["schedule_text"], "每天 09:00");
+
+    // 别人看不到。
+    let bob = t.login("bob", "bob-pass-1234").await;
+    let (s, _) = t
+        .call(
+            "GET",
+            &format!("/api/tasks/{}", task["id"]),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/shares",
+            Some(&bob),
+            Some(
+                json!({"task_id": task["id"], "title": "x", "description": "", "category": "资讯"}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn missed_beyond_catchup_is_skipped() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let next: Timestamp = task["next_run_at"].as_str().unwrap().parse().unwrap();
+    let late = next
+        .checked_add(jiff::SignedDuration::from_hours(7))
+        .unwrap();
+    assert_eq!(t.tick(late).await, 0);
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "skipped");
+    assert_eq!(t.balance(&alice).await, 1_000_000);
+    // 在补跑时限内则补跑。
+    let (_, task2) = t
+        .call(
+            "GET",
+            &format!("/api/tasks/{}", task["id"]),
+            Some(&alice),
+            None,
+        )
+        .await;
+    let next2: Timestamp = task2["next_run_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        t.tick(
+            next2
+                .checked_add(jiff::SignedDuration::from_hours(2))
+                .unwrap()
+        )
+        .await,
+        1
+    );
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["trigger"], "catchup");
+    assert_eq!(runs[0]["status"], "done");
+}
+
+#[tokio::test]
+async fn shared_runs_follow_pay_mode() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+
+    let (s, share) = t
+        .call("POST", "/api/shares", Some(&alice), Some(json!({"task_id": tid, "title": "每日早报", "description": "每天 9 点", "category": "资讯"})))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{share}");
+    assert_eq!(share["pay_mode"], "split");
+    let sid = share["id"].as_i64().unwrap();
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/shares",
+            Some(&alice),
+            Some(json!({"task_id": tid, "title": "x", "description": "", "category": "不存在"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 自己不能订阅自己的。
+    let (s, _) = t
+        .call(
+            "POST",
+            &format!("/api/shares/{sid}/subscribe"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, bconv) = t
+        .call(
+            "POST",
+            &format!("/api/shares/{sid}/subscribe"),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{bconv}");
+    assert_eq!(bconv["kind"], "subscription");
+    assert_eq!(bconv["pay_mode"], "split");
+    let (s, aconv) = t
+        .call(
+            "POST",
+            &format!("/api/shares/{sid}/subscribe"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+
+    let (_, disc) = t.call("GET", "/api/discover", Some(&bob), None).await;
+    assert_eq!(disc["categories"][0], "资讯");
+    assert_eq!(disc["items"][0]["subscribers"], 2);
+    assert_eq!(disc["items"][0]["subscribed"], true);
+
+    // 1) 订阅者平摊：150 由 3 人分，每人 50。
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 50);
+    assert_eq!(t.balance(&bob).await, 1_000_000 - 50);
+    assert_eq!(t.balance(&admin).await, 1_000_000 - 50);
+    let bm = t.messages(&bob, bconv["id"].as_i64().unwrap()).await;
+    let r = bm.iter().find(|m| m["kind"] == "result").unwrap();
+    assert_eq!(r["content"], "今日早报：一切正常");
+    assert_eq!(r["charged"], 50);
+
+    // 2) 管理员改为平台承担：谁都不扣。
+    let (s, v) = t
+        .call(
+            "PUT",
+            &format!("/api/admin/shares/{sid}"),
+            Some(&admin),
+            Some(json!({"pay_mode": "platform", "enabled": true, "category": null})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pay_mode"], "platform");
+    assert_eq!(v["pay_mode_override"], true);
+    let (s, _) = t
+        .call(
+            "PUT",
+            &format!("/api/admin/shares/{sid}"),
+            Some(&alice),
+            Some(json!({"pay_mode": "platform", "enabled": true, "category": null})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.balance(&bob).await, 1_000_000 - 50);
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 50);
+
+    // 3) 平台承担超过月上限后改为平摊。
+    t.setting(&admin, "runtime.share_platform_cap", json!(100))
+        .await;
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.balance(&bob).await, 1_000_000 - 100);
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["pay_mode"], "split");
+    assert_eq!(runs[1]["pay_mode"], "platform");
+
+    // 4) 分享者承担。
+    t.call(
+        "PUT",
+        &format!("/api/admin/shares/{sid}"),
+        Some(&admin),
+        Some(json!({"pay_mode": "owner", "enabled": true, "category": null})),
+    )
+    .await;
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 100 - 150);
+    assert_eq!(t.balance(&bob).await, 1_000_000 - 100);
+
+    // 5) 平摊时额度用完的订阅者这次不推送也不扣。
+    t.call(
+        "PUT",
+        &format!("/api/admin/shares/{sid}"),
+        Some(&admin),
+        Some(json!({"pay_mode": null, "enabled": true, "category": null})),
+    )
+    .await;
+    let bob_bal = t.balance(&bob).await;
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/admin/users/{}/quota", t.ids[2]),
+            Some(&admin),
+            Some(json!({"amount": -bob_bal, "note": "测试"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = t.messages(&bob, bconv["id"].as_i64().unwrap()).await.len();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.balance(&bob).await, 0);
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 250 - 75);
+    let bm = t.messages(&bob, bconv["id"].as_i64().unwrap()).await;
+    assert_eq!(bm.len(), before + 1);
+    assert_eq!(bm.last().unwrap()["kind"], "notice");
+    let _ = aconv;
+
+    // 6) 停止分享：订阅者会话收到说明，变回普通会话。
+    let (s, _) = t
+        .call("DELETE", &format!("/api/shares/{sid}"), Some(&alice), None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, convs) = t.call("GET", "/api/conversations", Some(&bob), None).await;
+    let c = convs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == bconv["id"])
+        .unwrap();
+    assert_eq!(c["kind"], "chat");
+    assert!(c["last_message"].as_str().unwrap().contains("停止分享"));
+}
+
+#[tokio::test]
+async fn copy_makes_an_independent_task() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let (_, sk) = t.call("POST", "/api/skills", Some(&alice), Some(json!({"source": "paste", "text": "---\nname: brief\ndescription: 简报\n---\n用三点概括"}))).await;
+    let mut body = daily("早报");
+    body["skill_id"] = sk["id"].clone();
+    let task = t.task(&alice, body).await;
+    assert_eq!(task["skill_name"], "brief");
+    let (_, share) = t.call("POST", "/api/shares", Some(&alice), Some(json!({"task_id": task["id"], "title": "每日早报", "description": "", "category": "资讯"}))).await;
+    let (s, copy) = t
+        .call(
+            "POST",
+            &format!("/api/shares/{}/copy", share["id"]),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{copy}");
+    assert_eq!(copy["title"], "每日早报（副本）");
+    assert_eq!(copy["enabled"], false);
+    assert_eq!(copy["skill_name"], "brief");
+    let (_, skills) = t.call("GET", "/api/skills", Some(&bob), None).await;
+    assert_eq!(skills.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn failures_retry_then_notify() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "fail").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, v) = t
+        .call("GET", &format!("/api/tasks/{tid}"), Some(&alice), None)
+        .await;
+    assert_eq!(v["last_status"], "retrying");
+
+    let far = Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_mins(2))
+        .unwrap();
+    assert_eq!(t.tick(far).await, 1);
+    let far = Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_mins(10))
+        .unwrap();
+    assert_eq!(t.tick(far).await, 1);
+    let (_, v) = t
+        .call("GET", &format!("/api/tasks/{tid}"), Some(&alice), None)
+        .await;
+    assert_eq!(v["last_status"], "error");
+    let (_, runs) = t
+        .call(
+            "GET",
+            &format!("/api/runs?task_id={tid}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0]["trigger"], "retry");
+    assert_eq!(runs[0]["attempt"], 2);
+    assert!(runs.iter().all(|r| r["status"] == "error"));
+    // 失败不扣额度，最后一次在会话里提醒。
+    assert_eq!(t.balance(&alice).await, 1_000_000);
+    let msgs = t
+        .messages(&alice, task["conversation_id"].as_i64().unwrap())
+        .await;
+    assert_eq!(msgs.iter().filter(|m| m["kind"] == "notice").count(), 1);
+    // 不会再重试。
+    let far = Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    assert_eq!(t.tick(far).await, 0);
+}
+
+#[tokio::test]
+async fn web_fetch_blocks_private_addresses() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "tool").await;
+    let mut body = daily("内网");
+    body["use_web"] = json!(true);
+    let task = t.task(&alice, body).await;
+    let tid = task["id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "done", "{runs}");
+    assert_eq!(runs[0]["fetches"], 1);
+    assert_eq!(runs[0]["content"], "拿不到内网数据");
+    // 两轮调用的 usage 相加：(40+10) + (60+20)
+    assert_eq!(runs[0]["cost"], 130);
+    let (_, log) = t.call("GET", "/api/egress-log", Some(&alice), None).await;
+    assert_eq!(log[0]["blocked"], true, "{log}");
+    assert!(log[0]["reason"].as_str().unwrap().contains("内网"));
+}
+
+#[tokio::test]
+async fn task_input_validation() {
+    let t = setup().await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let mut b = daily("x");
+    b["schedule"] = json!({"kind": "interval", "minutes": 5});
+    let (s, v) = t.call("POST", "/api/tasks", Some(&alice), Some(b)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v.to_string().contains("15"), "{v}");
+    let mut b = daily("x");
+    b["timezone"] = json!("Mars/Base");
+    let (s, _) = t.call("POST", "/api/tasks", Some(&alice), Some(b)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut b = daily("x");
+    b["notify_url"] = json!("http://10.0.0.1/hook");
+    let (s, _) = t.call("POST", "/api/tasks", Some(&alice), Some(b)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut b = daily("x");
+    b["notify_url"] = json!("https://open.feishu.cn/open-apis/bot/v2/hook/abc");
+    let (s, v) = t.call("POST", "/api/tasks", Some(&alice), Some(b)).await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v["notify_hint"], "open.feishu.cn/…");
+    // 删除任务连同会话。
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/tasks/{}", v["id"]),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = t
+        .call(
+            "GET",
+            &format!("/api/conversations/{}/messages", v["conversation_id"]),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let _ = sql::now();
+}
+
+#[tokio::test]
+async fn admin_usage_overview_groups() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    tasks::execute(&t.state, task["id"].as_i64().unwrap(), "manual", 0, None)
+        .await
+        .unwrap();
+    let (s, v) = t
+        .call(
+            "GET",
+            "/api/admin/usage-overview?days=7",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["total_tokens"], 150);
+    assert_eq!(v["total_charged"], 150);
+    assert_eq!(v["by_model"][0]["key"], "m-ok");
+    assert!(v["by_user"][0]["key"].as_str().unwrap().contains("alice"));
+    let (s, _) = t
+        .call("GET", "/api/admin/usage-overview", Some(&alice), None)
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}

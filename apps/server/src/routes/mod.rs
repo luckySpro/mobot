@@ -4,6 +4,7 @@ mod admin;
 mod chat;
 mod me;
 mod public;
+mod work;
 
 use crate::AppState;
 use crate::error::AppError;
@@ -81,13 +82,46 @@ pub fn app(state: AppState) -> Router {
             "/admin/redeem-codes",
             get(admin::list_codes).post(admin::create_codes),
         )
+        .route("/tasks", get(work::list_tasks).post(work::create_task))
+        .route(
+            "/tasks/{id}",
+            get(work::get_task)
+                .put(work::update_task)
+                .delete(work::delete_task),
+        )
+        .route("/tasks/{id}/run", post(work::run_task))
+        .route("/runs", get(work::list_runs))
+        .route("/discover", get(work::discover))
+        .route("/shares", post(work::publish))
+        .route(
+            "/shares/{id}",
+            put(work::update_share).delete(work::unpublish),
+        )
+        .route("/shares/{id}/subscribe", post(work::subscribe))
+        .route("/shares/{id}/copy", post(work::copy_share))
+        .route("/admin/shares/{id}", put(work::admin_share))
+        .route("/skills", get(work::list_skills).post(work::import_skill))
+        .route(
+            "/skills/{id}",
+            put(work::update_skill).delete(work::delete_skill),
+        )
+        .route(
+            "/credentials",
+            get(work::list_credentials).post(work::create_credential),
+        )
+        .route(
+            "/credentials/{id}",
+            put(work::update_credential).delete(work::delete_credential),
+        )
+        .route("/egress-log", get(work::egress_log))
+        .route("/admin/usage-overview", get(work::usage_overview))
         .fallback(|| async { AppError::NotFound });
 
     Router::new()
         .nest("/api", api)
         .fallback(crate::web::serve)
         .layer(middleware::from_fn(same_origin_writes))
-        .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(5 * 1024 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),

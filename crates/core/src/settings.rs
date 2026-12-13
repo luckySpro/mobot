@@ -109,6 +109,10 @@ pub enum Kind {
     Secret {
         max_len: usize,
     },
+    /// 从固定选项里选一个。
+    Choice {
+        options: &'static [&'static str],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -184,6 +188,13 @@ impl SettingDef {
                 }
                 Ok(json!(s))
             }
+            Kind::Choice { options } => {
+                let s = v.as_str().ok_or(SettingError::WrongType("string"))?;
+                if !options.contains(&s) {
+                    return Err(SettingError::NotAnOption);
+                }
+                Ok(json!(s))
+            }
         }
     }
 }
@@ -192,13 +203,7 @@ fn format_ok(f: TextFormat, s: &str) -> bool {
     match f {
         TextFormat::Plain => true,
         TextFormat::TimeZone => {
-            s == "UTC"
-                || (s.contains('/')
-                    && s.split('/').all(|p| {
-                        !p.is_empty()
-                            && p.chars()
-                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
-                    }))
+            jiff::tz::TimeZone::get(s).is_ok() && (s == "UTC" || s.contains('/'))
         }
         TextFormat::Semver => parse_semver(s).is_some(),
         TextFormat::HttpsUrlOrEmpty => {
@@ -231,6 +236,8 @@ pub enum SettingError {
     TooLong(usize),
     #[error("格式不正确")]
     BadFormat(TextFormat),
+    #[error("不是可选的值")]
+    NotAnOption,
 }
 
 macro_rules! t {
@@ -409,6 +416,178 @@ pub static REGISTRY: &[SettingDef] = &[
             "每次提問帶上最近多少則訊息作為上下文，越多越貴。",
             "How many recent messages go with each question; more costs more.",
             "質問ごとに文脈として送る直近メッセージ数。多いほど費用が増えます。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.catchup_hours",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 0,
+            max: 72,
+            unit: Some("小时"),
+        },
+        default: "6",
+        label: t!(
+            "错过补跑时限",
+            "錯過補跑時限",
+            "Catch-up window",
+            "取りこぼし補完の期限"
+        ),
+        help: t!(
+            "服务停机后，错过的定时任务在多少小时内会补跑一次；超过就跳过，等下一次。",
+            "服務停機後，錯過的定時任務在多少小時內會補跑一次；超過就略過。",
+            "Missed runs within this many hours are run once after restart; older ones are skipped.",
+            "停止中に取りこぼした実行を、この時間以内なら再開後に 1 回実行します。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.max_retries",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 0,
+            max: 5,
+            unit: Some("次"),
+        },
+        default: "2",
+        label: t!(
+            "失败重试次数",
+            "失敗重試次數",
+            "Retries on failure",
+            "失敗時の再試行回数"
+        ),
+        help: t!(
+            "定时任务失败后自动重试几次，间隔依次为 1、5、15 分钟。",
+            "定時任務失敗後自動重試幾次，間隔依序為 1、5、15 分鐘。",
+            "Automatic retries after a failed run, waiting 1, 5, then 15 minutes.",
+            "失敗後に自動で再試行する回数。間隔は 1・5・15 分です。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.min_interval_minutes",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 1,
+            max: 1440,
+            unit: Some("分钟"),
+        },
+        default: "15",
+        label: t!(
+            "最短运行间隔",
+            "最短執行間隔",
+            "Minimum interval",
+            "最短実行間隔"
+        ),
+        help: t!(
+            "按间隔运行的任务，最短多久跑一次，防止误设太频繁。",
+            "按間隔執行的任務，最短多久跑一次。",
+            "Shortest allowed interval for repeating tasks.",
+            "間隔実行タスクの最短間隔。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.share_pay_mode",
+        category: Category::Runtime,
+        kind: Kind::Choice {
+            options: &["split", "owner", "platform"],
+        },
+        default: "\"split\"",
+        label: t!(
+            "共享能力默认出钱方式",
+            "共享能力預設出錢方式",
+            "Default payer for shared runs",
+            "共有実行の既定の負担方式"
+        ),
+        help: t!(
+            "新分享的能力按哪种方式扣额度：订阅者平摊、分享者承担或平台承担。管理员可以在单个能力上修改。",
+            "新分享的能力按哪種方式扣額度。",
+            "Who pays for a shared run by default: split among subscribers, the sharer, or the platform.",
+            "共有実行の費用を誰が負担するかの既定値。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.share_platform_cap",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 0,
+            max: 1_000_000_000_000,
+            unit: Some("token"),
+        },
+        default: "5000000",
+        label: t!(
+            "平台承担每月上限",
+            "平台承擔每月上限",
+            "Platform-paid monthly cap",
+            "プラットフォーム負担の月間上限"
+        ),
+        help: t!(
+            "平台承担的共享运行每月最多花多少 token；超过后改为订阅者平摊。0 表示不限。",
+            "平台承擔的共享執行每月最多花多少 token；超過後改為訂閱者平攤。0 表示不限。",
+            "Monthly token budget for platform-paid shared runs; beyond it runs are split. 0 means unlimited.",
+            "プラットフォーム負担の月間予算。超えると購読者で分担します。0 は無制限。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.share_categories",
+        category: Category::Runtime,
+        kind: Kind::Text {
+            max_len: 300,
+            format: TextFormat::Plain,
+        },
+        default: "\"资讯,金融,学习,开发,工作,生活\"",
+        label: t!(
+            "发现页分类",
+            "發現頁分類",
+            "Discover categories",
+            "発見ページの分類"
+        ),
+        help: t!(
+            "用逗号分隔，按顺序显示在发现页顶部。",
+            "用逗號分隔，依序顯示在發現頁頂部。",
+            "Comma separated, shown in order on the Discover page.",
+            "カンマ区切りで、発見ページ上部に順に表示します。"
+        ),
+    },
+    SettingDef {
+        key: "egress.allowed_domains",
+        category: Category::Egress,
+        kind: Kind::Text {
+            max_len: 2000,
+            format: TextFormat::Plain,
+        },
+        default: "\"\"",
+        label: t!(
+            "联网白名单",
+            "連網白名單",
+            "Allowed domains",
+            "許可ドメイン"
+        ),
+        help: t!(
+            "任务联网时只能访问这些域名（逗号分隔，含子域名）。留空表示允许所有公网地址；内网地址始终禁止。",
+            "任務連網時只能存取這些網域。留空表示允許所有公網位址；內網位址一律禁止。",
+            "Domains tasks may fetch (comma separated, subdomains included). Empty allows any public host; private addresses are always blocked.",
+            "タスクがアクセスできるドメイン（カンマ区切り）。空なら公開アドレスすべて可。内部アドレスは常に禁止。"
+        ),
+    },
+    SettingDef {
+        key: "egress.max_fetches",
+        category: Category::Egress,
+        kind: Kind::Integer {
+            min: 0,
+            max: 50,
+            unit: Some("次"),
+        },
+        default: "8",
+        label: t!(
+            "单次运行最多联网次数",
+            "單次執行最多連網次數",
+            "Max fetches per run",
+            "1 回の実行での最大取得回数"
+        ),
+        help: t!(
+            "一次任务或对话里模型最多能抓取几个网页。0 表示关闭联网。",
+            "一次任務或對話裡模型最多能抓取幾個網頁。0 表示關閉連網。",
+            "How many pages the model may fetch in one run. 0 disables web access.",
+            "1 回の実行でモデルが取得できるページ数。0 で無効。"
         ),
     },
     // 用户与权限（D14）

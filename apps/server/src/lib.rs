@@ -3,13 +3,18 @@
 pub mod auth;
 pub mod chat;
 pub mod crypto;
+pub mod egress;
 pub mod error;
 pub mod llm;
+pub mod notify;
 pub mod providers;
 pub mod quota;
 pub mod routes;
 pub mod settings;
+pub mod shares;
+pub mod skills;
 pub mod sql;
+pub mod tasks;
 pub mod users;
 pub mod web;
 
@@ -29,6 +34,8 @@ pub struct AppState {
     pub crypto: Arc<crypto::Crypto>,
     pub login_guard: Arc<auth::LoginGuard>,
     pub http: reqwest::Client,
+    /// 同时执行的定时运行数上限。
+    pub run_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -40,6 +47,7 @@ impl AppState {
             crypto: Arc::new(crypto),
             login_guard: Arc::new(auth::LoginGuard::default()),
             http: llm::client(),
+            run_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         };
         let granted = quota::backfill_signup_grants(&state)
             .await
@@ -52,6 +60,12 @@ impl AppState {
             .map_err(|e| anyhow::anyhow!(e.message()))?;
         if interrupted > 0 {
             tracing::warn!(count = interrupted, "上次退出时有回答未完成，已标记为中断");
+        }
+        let runs = tasks::mark_interrupted(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message()))?;
+        if runs > 0 {
+            tracing::warn!(count = runs, "上次退出时有定时运行未完成，已标记为中断");
         }
         Ok(state)
     }

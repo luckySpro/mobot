@@ -76,7 +76,7 @@ async function send() {
         msgs.value.push(ev.user_message)
         streaming = {
           id: ev.assistant_id, role: 'assistant', content: '', status: 'streaming', model: ev.model, key_source: ev.key_source,
-          input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at,
+          input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at, kind: 'chat', run_id: null,
         }
         msgs.value.push(streaming)
         streaming = msgs.value[msgs.value.length - 1]

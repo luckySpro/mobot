@@ -7,4 +7,8 @@ export type Message = { id: number, role: MessageRole, content: string, status: 
 /**
  * 本条扣掉的额度；自有 Key 且不扣额度时为 0。
  */
-charged: number | null, created_at: string, };
+charged: number | null, created_at: string, 
+/**
+ * chat 对话 / result 定时结果 / notice 系统提醒
+ */
+kind: string, run_id: number | null, };
