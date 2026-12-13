@@ -162,6 +162,18 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
 .savebar { position:absolute; left:16px; right:16px; bottom:18px; max-width:760px; margin:0 auto; display:flex; align-items:center; gap:10px; background:var(--text); color:var(--bg); border-radius:18px; padding:10px 10px 10px 16px; }
 .savebar span { flex:1; font-size:14px; }
 .savebar .btn.sec { background:transparent; color:var(--bg); }
+
+.topsearch { display:none; }
+@media (min-width:900px) {
+  .dock { display:none; }
+  .topsearch { display:flex; height:40px; flex:1; margin:0 12px; border-radius:20px; font-size:14px; padding:0 14px; }
+  .top .round { width:40px; height:40px; }
+  .top .tools { display:flex; gap:8px; }
+  .pins { padding:18px 0 14px; }
+  .convs { padding-bottom:16px; }
+}
+.top .tools { display:flex; gap:8px; }
+@media (max-width:899px) { .top .tools .grid { display:none; } }
 </style>
 </head>
 <body>
@@ -198,7 +210,8 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
   <section class="pane list">
     <div class="top">
       <button class="round me" aria-label="打开菜单">D</button>
-      <button class="round" aria-label="新建会话"><svg class="i"><use href="#i-plus"/></svg></button>
+      <div class="search topsearch"><svg class="i" style="width:18px;height:18px"><use href="#i-search"/></svg>搜索</div>
+      <div class="tools"><button class="round grid" aria-label="更多功能"><svg class="i"><use href="#i-grid"/></svg></button><button class="round" aria-label="新建会话"><svg class="i"><use href="#i-plus"/></svg></button></div>
     </div>
     <div class="pins">
       <div class="pin"><svg class="mascot" width="84" height="84"><use href="#m-mo"/></svg>小墨</div>
