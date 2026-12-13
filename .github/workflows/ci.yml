@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust（fmt / clippy / test）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 rust-toolchain.toml 指定的工具链
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: TypeScript 类型与 Rust DTO 一致
+        run: git diff --exit-code -- web/src/api/types || (echo "api-types 改了但没提交重新导出的 TS 类型" && exit 1)
+      - name: 构建 release 二进制
+        run: cargo build --locked --release -p mobot-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobot-linux-x64
+          path: target/release/mobot
+          retention-days: 7

@@ -1,0 +1,9 @@
+# /etc/caddy/Caddyfile —— 把 mobot.example.com 换成你的域名，Caddy 自动申请 HTTPS 证书
+mobot.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		# SSE 推流不缓冲
+		flush_interval -1
+	}
+	header Strict-Transport-Security "max-age=31536000"
+}

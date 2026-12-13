@@ -17,6 +17,7 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Db {
+    opts: SqliteConnectOptions,
     /// 只读查询用的连接池。
     pub read: DatabaseConnection,
     /// 唯一的写连接；事务也在这里开。
@@ -44,9 +45,10 @@ impl Db {
             .with_context(|| format!("打开数据库 {}", path.display()))?;
         let read_pool = SqlitePoolOptions::new()
             .max_connections(8)
-            .connect_with(opts.read_only(false))
+            .connect_with(opts.clone())
             .await?;
         let db = Db {
+            opts: opts.clone(),
             read: SqlxSqliteConnector::from_sqlx_sqlite_pool(read_pool),
             write: SqlxSqliteConnector::from_sqlx_sqlite_pool(write_pool),
         };
@@ -55,6 +57,20 @@ impl Db {
             .context("执行数据库迁移")?;
         tracing::info!(path = %path.display(), "数据库就绪");
         Ok(db)
+    }
+}
+
+impl Db {
+    /// 在同一个数据库文件上另开一个连接池，给后台任务队列（apalis）使用。
+    /// 与业务写连接分开，靠 WAL + busy_timeout 协调。
+    pub async fn extra_pool(
+        &self,
+        max_connections: u32,
+    ) -> anyhow::Result<sea_orm::sqlx::SqlitePool> {
+        Ok(SqlitePoolOptions::new()
+            .max_connections(max_connections)
+            .connect_with(self.opts.clone())
+            .await?)
     }
 }
 

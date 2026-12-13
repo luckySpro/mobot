@@ -1,0 +1,27 @@
+# /etc/systemd/system/mobot.service
+[Unit]
+Description=mobot 云端 AI 助手服务
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mobot
+Group=mobot
+WorkingDirectory=/var/lib/mobot
+Environment=MOBOT_DATA_DIR=/var/lib/mobot
+Environment=MOBOT_BIND=127.0.0.1:8080
+Environment=RUST_LOG=info,sqlx=warn
+# 可选：主密钥放在这里而不是数据目录（权限 600）
+EnvironmentFile=-/etc/mobot/env
+ExecStart=/usr/local/bin/mobot serve
+Restart=on-failure
+RestartSec=3
+# 加固
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mobot
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

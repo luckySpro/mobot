@@ -9,3 +9,4 @@
 | 2026-12-13 18:41 +08:00 | 1.0 骨架 | H5 登录 / 对话 / 用量 / 设置中心效果图与浅深窄屏截图 | 等效果图确认；并行搭 Cargo workspace 与迁移 |
 | 2026-12-13 18:52 +08:00 | 1.0 骨架 | workspace + core（用户规则、设置中心注册表与校验）+ api-types（TS 导出）+ storage（读写分离 SQLite、迁移 m0001） | apps/server：认证、多用户、设置中心接口 |
 | 2026-12-13 18:57 +08:00 | 1.0 骨架 | apps/server：argon2 + 设备令牌认证、登录限流、管理员建号与成员隔离、设置中心接口（校验、加密、日志、回滚、导入导出）、同源写保护；接口测试 9 项通过 | apalis-sqlite 同库实测；CI 与部署脚本 |
+| 2026-12-13 19:04 +08:00 | 1.0 骨架 | apalis-sqlite 同库实测通过（不用 setup，避免 synchronous=OFF）；CI 工作流；Dockerfile、systemd、Caddy、S3 备份脚本与部署说明；release 二进制 12.9 MB 冒烟通过 | 等效果图确认后写正式前端（Vue 3 + Vite），然后 1.1 |
