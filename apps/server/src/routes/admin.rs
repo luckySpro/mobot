@@ -104,3 +104,129 @@ pub async fn import_settings(
         changed: settings::import(&state, &a, &req).await?,
     }))
 }
+
+// ---------- 1.1 模型与额度 ----------
+
+pub async fn list_providers(
+    State(s): State<AppState>,
+    _a: AdminUser,
+) -> AppResult<Json<Vec<api::Provider>>> {
+    Ok(Json(crate::providers::list(&s).await?))
+}
+
+#[derive(serde::Serialize)]
+pub struct Created {
+    id: i64,
+}
+
+pub async fn create_provider(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Json(req): Json<api::ProviderInput>,
+) -> AppResult<(axum::http::StatusCode, Json<Created>)> {
+    let id = crate::providers::create_provider(&s, &req).await?;
+    Ok((axum::http::StatusCode::CREATED, Json(Created { id })))
+}
+
+pub async fn update_provider(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<api::ProviderInput>,
+) -> AppResult<axum::http::StatusCode> {
+    crate::providers::update_provider(&s, id, &req).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_provider(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+) -> AppResult<axum::http::StatusCode> {
+    crate::providers::delete_provider(&s, id).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub async fn create_model(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Json(req): Json<api::ModelInput>,
+) -> AppResult<(axum::http::StatusCode, Json<Created>)> {
+    let id = crate::providers::save_model(&s, None, &req).await?;
+    Ok((axum::http::StatusCode::CREATED, Json(Created { id })))
+}
+
+pub async fn update_model(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<api::ModelInput>,
+) -> AppResult<axum::http::StatusCode> {
+    crate::providers::save_model(&s, Some(id), &req).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_model(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+) -> AppResult<axum::http::StatusCode> {
+    crate::providers::delete_model(&s, id).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+pub async fn probe_model(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::ProbeResult>> {
+    Ok(Json(crate::providers::probe_model(&s, id).await?))
+}
+
+pub async fn user_quotas(
+    State(s): State<AppState>,
+    _a: AdminUser,
+) -> AppResult<Json<Vec<api::UserQuota>>> {
+    Ok(Json(crate::quota::user_quotas(&s).await?))
+}
+
+pub async fn user_usage(
+    State(s): State<AppState>,
+    _a: AdminUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::UsageSummary>> {
+    Ok(Json(crate::quota::summary(&s, id, 100).await?))
+}
+
+#[derive(serde::Serialize)]
+pub struct Balance {
+    balance: i64,
+}
+
+pub async fn adjust_quota(
+    State(s): State<AppState>,
+    AdminUser(a): AdminUser,
+    Path(id): Path<i64>,
+    Json(req): Json<api::AdjustQuotaRequest>,
+) -> AppResult<Json<Balance>> {
+    let balance = crate::quota::adjust(&s, &a, id, req.amount, req.note.as_deref()).await?;
+    Ok(Json(Balance { balance }))
+}
+
+pub async fn list_codes(
+    State(s): State<AppState>,
+    _a: AdminUser,
+) -> AppResult<Json<Vec<api::RedeemCode>>> {
+    Ok(Json(crate::quota::list_codes(&s).await?))
+}
+
+pub async fn create_codes(
+    State(s): State<AppState>,
+    AdminUser(a): AdminUser,
+    Json(req): Json<api::CreateRedeemCodesRequest>,
+) -> AppResult<(axum::http::StatusCode, Json<Vec<api::RedeemCode>>)> {
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(crate::quota::create_codes(&s, &a, &req).await?),
+    ))
+}

@@ -21,11 +21,19 @@ pub enum AppError {
     Conflict(String),
     #[error("尝试次数过多，请 {0} 分钟后再试")]
     TooManyAttempts(u64),
+    #[error("平台额度已用完，请充值、兑换，或在“模型与密钥”里填写自己的 Key")]
+    QuotaExhausted,
+    #[error("{0}")]
+    Unavailable(String),
     #[error("服务器内部错误")]
     Internal(#[from] anyhow::Error),
 }
 
 impl AppError {
+    pub fn code(&self) -> &'static str {
+        self.parts().1
+    }
+
     pub fn message(&self) -> String {
         match self {
             AppError::Validation(d) if d.len() == 1 => format!("{}：{}", d[0].field, d[0].message),
@@ -42,6 +50,8 @@ impl AppError {
             AppError::Validation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "validation"),
             AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             AppError::TooManyAttempts(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
+            AppError::QuotaExhausted => (StatusCode::PAYMENT_REQUIRED, "quota_exhausted"),
+            AppError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
     }

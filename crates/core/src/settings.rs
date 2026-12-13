@@ -344,6 +344,73 @@ pub static REGISTRY: &[SettingDef] = &[
             "引換コード作成時の初期値。"
         ),
     },
+    // 模型与调用（1.1）
+    SettingDef {
+        key: "models.request_timeout_secs",
+        category: Category::Models,
+        kind: Kind::Integer {
+            min: 10,
+            max: 900,
+            unit: Some("秒"),
+        },
+        default: "120",
+        label: t!(
+            "单次调用超时",
+            "單次呼叫逾時",
+            "Request timeout",
+            "1 回の呼び出しタイムアウト"
+        ),
+        help: t!(
+            "一次模型调用最长等待时间，超时按失败处理，不扣额度。",
+            "一次模型呼叫最長等待時間，逾時視為失敗，不扣額度。",
+            "Longest wait for one model call; timeouts fail without charging.",
+            "1 回のモデル呼び出しの最大待ち時間。タイムアウトは失敗扱いで課金しません。"
+        ),
+    },
+    SettingDef {
+        key: "models.max_output_tokens",
+        category: Category::Models,
+        kind: Kind::Integer {
+            min: 256,
+            max: 200_000,
+            unit: Some("token"),
+        },
+        default: "4096",
+        label: t!(
+            "单次最大输出",
+            "單次最大輸出",
+            "Max output per reply",
+            "1 回の最大出力"
+        ),
+        help: t!(
+            "每次回复最多生成多少 token，用来控制单次花费。",
+            "每次回覆最多產生多少 token，用來控制單次花費。",
+            "Upper bound of tokens generated per reply, to cap the cost of one call.",
+            "1 回の返信で生成する最大トークン数。1 回あたりの費用を抑えます。"
+        ),
+    },
+    SettingDef {
+        key: "models.history_messages",
+        category: Category::Models,
+        kind: Kind::Integer {
+            min: 2,
+            max: 200,
+            unit: Some("条"),
+        },
+        default: "30",
+        label: t!(
+            "带入的历史消息",
+            "帶入的歷史訊息",
+            "History messages sent",
+            "送信する履歴メッセージ"
+        ),
+        help: t!(
+            "每次提问带上最近多少条消息作为上下文，越多越贵。",
+            "每次提問帶上最近多少則訊息作為上下文，越多越貴。",
+            "How many recent messages go with each question; more costs more.",
+            "質問ごとに文脈として送る直近メッセージ数。多いほど費用が増えます。"
+        ),
+    },
     // 用户与权限（D14）
     SettingDef {
         key: "users.device_token_days",

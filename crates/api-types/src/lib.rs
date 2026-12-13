@@ -186,3 +186,282 @@ pub struct SettingsExport {
     #[ts(type = "Record<string, unknown>")]
     pub values: serde_json::Map<String, Value>,
 }
+
+// ---------- 1.1 模型、会话与额度 ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ProviderKind {
+    /// OpenAI Chat Completions 及兼容接口（DeepSeek、通义、Kimi、OpenRouter 等）。
+    Openai,
+    /// Anthropic Messages。
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Provider {
+    pub id: i64,
+    pub name: String,
+    pub kind: ProviderKind,
+    pub base_url: String,
+    /// 是否已填写 Key；Key 本身从不返回。
+    pub has_key: bool,
+    pub enabled: bool,
+    pub models: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProviderInput {
+    pub name: String,
+    pub kind: ProviderKind,
+    pub base_url: String,
+    /// `None` 表示不修改；空串表示清除。
+    pub api_key: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModelEntry {
+    pub id: i64,
+    pub provider_id: i64,
+    /// 厂商的模型名，如 `gpt-4.1-mini`。
+    pub model: String,
+    pub label: String,
+    /// 扣减倍率的文本，如 `"1"`、`"1.5"`。
+    pub multiplier: String,
+    pub enabled: bool,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ModelInput {
+    pub provider_id: i64,
+    pub model: String,
+    pub label: String,
+    pub multiplier: String,
+    pub enabled: bool,
+    pub is_default: bool,
+}
+
+/// 连通性自检结果。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProbeResult {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+/// 用户自己的模型 Key（每人一个）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OwnKey {
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub enabled: bool,
+    /// Key 的末 4 位，便于辨认。
+    pub key_hint: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OwnKeyInput {
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub enabled: bool,
+    /// `None` 表示沿用已保存的 Key。
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Conversation {
+    pub id: i64,
+    pub assistant: String,
+    pub title: String,
+    pub last_message: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CreateConversationRequest {
+    pub assistant: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MessageStatus {
+    Done,
+    Streaming,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum KeySource {
+    Platform,
+    Own,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Message {
+    pub id: i64,
+    pub role: MessageRole,
+    pub content: String,
+    pub status: MessageStatus,
+    pub model: Option<String>,
+    pub key_source: Option<KeySource>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// 本条扣掉的额度；自有 Key 且不扣额度时为 0。
+    pub charged: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SendMessageRequest {
+    pub content: String,
+}
+
+/// 发送消息后的 SSE 事件，`event:` 名即 `type`。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChatEvent {
+    /// 已记录用户消息，开始生成。
+    Start {
+        user_message: Message,
+        assistant_id: i64,
+        model: String,
+        key_source: KeySource,
+    },
+    Delta {
+        text: String,
+    },
+    Done {
+        message: Message,
+        balance: i64,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum LedgerKind {
+    Grant,
+    Usage,
+    Topup,
+    Redeem,
+    Adjust,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct LedgerEntry {
+    pub id: i64,
+    pub kind: LedgerKind,
+    pub delta: i64,
+    pub key_source: Option<KeySource>,
+    pub model: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub multiplier: Option<String>,
+    /// usage 由估算得到（厂商未返回）。
+    pub estimated: bool,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageSummary {
+    /// 平台额度余额（token）。
+    pub balance: i64,
+    /// 累计获得：赠送 + 充值 + 兑换 + 调整中的正数。
+    pub total_granted: i64,
+    /// 近 24 小时 / 近 30 天平台额度扣减。
+    pub used_24h: i64,
+    pub used_30d: i64,
+    /// 近 30 天用自有 Key 的 token（只记账）。
+    pub own_tokens_30d: i64,
+    pub warn: bool,
+    pub exhausted: bool,
+    pub recent: Vec<LedgerEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AdjustQuotaRequest {
+    /// 正数加额度，负数扣额度。
+    pub amount: i64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CreateRedeemCodesRequest {
+    pub count: u32,
+    /// 不填用设置 `quota.redeem_default`。
+    pub amount: Option<i64>,
+    pub note: Option<String>,
+    /// 有效天数，不填表示不过期。
+    pub valid_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RedeemCode {
+    pub id: i64,
+    /// 只在创建时返回明文，之后只有 `hint`。
+    pub code: Option<String>,
+    pub hint: String,
+    pub amount: i64,
+    pub note: String,
+    pub created_at: String,
+    pub expires_at: Option<String>,
+    pub used_by: Option<String>,
+    pub used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RedeemRequest {
+    pub code: String,
+}
+
+/// 管理员看到的用户额度一览。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UserQuota {
+    pub user_id: i64,
+    pub balance: i64,
+    pub used_30d: i64,
+}

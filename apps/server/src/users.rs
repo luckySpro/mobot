@@ -80,7 +80,7 @@ pub async fn create(
     }
     .insert(&state.db.write)
     .await?;
-    // 开户赠送额度（quota.signup_grant）在 1.1 额度账本上线时发放。
+    crate::quota::grant_signup(state, u.id).await?;
     tracing::info!(user = %u.username, role = role.as_str(), by = actor.map(|a| a.user.username.as_str()).unwrap_or("cli"), "创建用户");
     Ok(u)
 }

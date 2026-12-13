@@ -1,6 +1,7 @@
 //! 路由表。所有写接口只收 JSON；带 Origin 的跨站写请求直接拒绝。
 
 mod admin;
+mod chat;
 mod me;
 mod public;
 
@@ -11,7 +12,7 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -44,6 +45,42 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/admin/settings/export", get(admin::export_settings))
         .route("/admin/settings/import", put(admin::import_settings))
+        .route("/conversations", get(chat::list).post(chat::create))
+        .route("/conversations/{id}", delete(chat::delete))
+        .route(
+            "/conversations/{id}/messages",
+            get(chat::messages).post(chat::send),
+        )
+        .route("/me/usage", get(chat::usage))
+        .route("/me/redeem", post(chat::redeem))
+        .route(
+            "/me/key",
+            get(chat::own_key)
+                .put(chat::save_own_key)
+                .delete(chat::delete_own_key),
+        )
+        .route("/me/key/probe", post(chat::probe_own_key))
+        .route(
+            "/admin/providers",
+            get(admin::list_providers).post(admin::create_provider),
+        )
+        .route(
+            "/admin/providers/{id}",
+            put(admin::update_provider).delete(admin::delete_provider),
+        )
+        .route("/admin/models", post(admin::create_model))
+        .route(
+            "/admin/models/{id}",
+            put(admin::update_model).delete(admin::delete_model),
+        )
+        .route("/admin/models/{id}/probe", post(admin::probe_model))
+        .route("/admin/quotas", get(admin::user_quotas))
+        .route("/admin/users/{id}/usage", get(admin::user_usage))
+        .route("/admin/users/{id}/quota", post(admin::adjust_quota))
+        .route(
+            "/admin/redeem-codes",
+            get(admin::list_codes).post(admin::create_codes),
+        )
         .fallback(|| async { AppError::NotFound });
 
     Router::new()

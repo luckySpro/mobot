@@ -1,10 +1,15 @@
 //! mobot 服务：Axum 路由、认证、多用户与设置中心。
 
 pub mod auth;
+pub mod chat;
 pub mod crypto;
 pub mod error;
+pub mod llm;
+pub mod providers;
+pub mod quota;
 pub mod routes;
 pub mod settings;
+pub mod sql;
 pub mod users;
 pub mod web;
 
@@ -23,17 +28,32 @@ pub struct AppState {
     pub db: Db,
     pub crypto: Arc<crypto::Crypto>,
     pub login_guard: Arc<auth::LoginGuard>,
+    pub http: reqwest::Client,
 }
 
 impl AppState {
     pub async fn open(cfg: &Config) -> anyhow::Result<Self> {
         let db = Db::open(&cfg.data_dir.join("mobot.db")).await?;
         let crypto = crypto::Crypto::load_or_create(&cfg.data_dir)?;
-        Ok(AppState {
+        let state = AppState {
             db,
             crypto: Arc::new(crypto),
             login_guard: Arc::new(auth::LoginGuard::default()),
-        })
+            http: llm::client(),
+        };
+        let granted = quota::backfill_signup_grants(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message()))?;
+        if granted > 0 {
+            tracing::info!(count = granted, "补发开户赠送额度");
+        }
+        let interrupted = chat::mark_interrupted(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message()))?;
+        if interrupted > 0 {
+            tracing::warn!(count = interrupted, "上次退出时有回答未完成，已标记为中断");
+        }
+        Ok(state)
     }
 }
 
