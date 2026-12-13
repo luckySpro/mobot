@@ -206,6 +206,22 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
 .share .sub.done { background:var(--pb); color:var(--p); }
 .mine .item { border-left:4px solid var(--p); }
 .conv.subd .last { display:flex; gap:6px; align-items:center; }
+
+.dcats { display:flex; gap:8px; overflow-x:auto; padding:14px 0 10px; scrollbar-width:none; position:sticky; top:0; background:var(--bg); z-index:1; }
+.dcats button { flex:none; display:inline-flex; align-items:center; gap:6px; padding:7px 14px; border-radius:16px; background:var(--raise); color:var(--text-2); font-size:14px; }
+.dcats button small { font-size:11px; color:var(--text-3); }
+.dcats button.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+.dcats button.on small { color:var(--on-accent); opacity:.75; }
+.dtools { display:flex; gap:8px; align-items:center; padding-bottom:12px; flex-wrap:wrap; }
+.dtools .pay { cursor:pointer; line-height:26px; padding:0 10px; font-size:12px; border:1px solid transparent; }
+.dtools .pay.off { background:transparent; border-color:var(--line); color:var(--text-3); }
+.dtools .pay.off::before { background:var(--text-3); }
+.dtools .sp { flex:1; }
+.dtools .sort { font-size:13px; color:var(--text-2); display:inline-flex; gap:2px; background:var(--raise); border-radius:12px; padding:3px; }
+.dtools .sort span { padding:3px 10px; border-radius:9px; }
+.dtools .sort span.on { background:var(--surface); color:var(--text); font-weight:600; }
+.share .cat { font-size:11px; color:var(--text-3); border:1px solid var(--line); border-radius:6px; padding:0 6px; }
+.more { text-align:center; padding:16px 0 0; font-size:13px; color:var(--text-3); }
 </style>
 </head>
 <body>
@@ -322,35 +338,46 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
       <button class="round" aria-label="搜索"><svg class="i"><use href="#i-search"/></svg></button>
     </div>
     <div class="dbody"><div class="in">
-      <div class="legend">
-        <span class="pay" data-pay="platform">平台承担 · 免费</span>
-        <span class="pay" data-pay="split">订阅者平摊</span>
-        <span class="pay" data-pay="owner">分享者承担</span>
+      <div class="dcats" role="tablist">
+        <button class="on">全部 <small>128</small></button>
+        <button>资讯 <small>34</small></button>
+        <button>金融 <small>18</small></button>
+        <button>学习 <small>26</small></button>
+        <button>开发 <small>21</small></button>
+        <button>工作 <small>15</small></button>
+        <button>生活 <small>14</small></button>
       </div>
-      <p class="legend-tip">同一能力不改动时，后台每次只跑一遍，结果同时发给所有订阅者。卡片底边颜色表示这次运行由谁出额度。</p>
-      <div class="gtitle">大家分享的能力</div>
+      <div class="dtools">
+        <span class="pay" data-pay="platform">免费</span>
+        <span class="pay" data-pay="split">平摊</span>
+        <span class="pay off" data-pay="owner">分享者承担</span>
+        <span class="sp"></span>
+        <span class="sort"><span class="on">最热</span><span>最新</span><span>最省</span></span>
+      </div>
+      <div class="gtitle">全部 · 按订阅人数</div>
       <div class="shares">
         <div class="share" data-pay="platform">
-          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yun"/></svg><div class="t"><div class="n">AI 早报</div><div class="by">平台精选 · 每天 9:00</div></div><span class="pay">平台承担</span></div>
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yun"/></svg><div class="t"><div class="n">AI 早报 <span class="cat">资讯</span></div><div class="by">平台精选 · 每天 9:00</div></div><span class="pay">平台承担</span></div>
           <p>每天整理 AI 行业要闻，挑最重要的 10 条，附来源链接。</p>
           <div class="sf"><span class="cost">286 人订阅 · <b>免费</b></span><button class="sub done">已订阅</button></div>
         </div>
         <div class="share" data-pay="split">
-          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-zi"/></svg><div class="t"><div class="n">论文速读</div><div class="by">@lin 分享 · 每周一 8:00</div></div><span class="pay">订阅者平摊</span></div>
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-zi"/></svg><div class="t"><div class="n">论文速读 <span class="cat">学习</span></div><div class="by">@lin 分享 · 每周一 8:00</div></div><span class="pay">订阅者平摊</span></div>
           <p>每周挑 3 篇 arXiv 新论文做中文摘要，标出和 Agent 相关的部分。</p>
           <div class="sf"><span class="cost">42 人订阅 · 每次约 <b>1,180</b> token / 人</span><button class="sub done">已订阅</button></div>
         </div>
         <div class="share" data-pay="owner">
-          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yin"/></svg><div class="t"><div class="n">汇率与金价日报</div><div class="by">@dicky 分享 · 工作日 17:00</div></div><span class="pay">分享者承担</span></div>
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yin"/></svg><div class="t"><div class="n">汇率与金价日报 <span class="cat">金融</span></div><div class="by">@dicky 分享 · 工作日 17:00</div></div><span class="pay">分享者承担</span></div>
           <p>美元、日元、台币汇率和金价收盘数据，附一句话点评。</p>
           <div class="sf"><span class="cost">17 人订阅 · 由分享者出额度</span><button class="sub">订阅</button></div>
         </div>
         <div class="share" data-pay="split">
-          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-ye"/></svg><div class="t"><div class="n">开源项目周榜</div><div class="by">@mei 分享 · 每周五 20:00</div></div><span class="pay">订阅者平摊</span></div>
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-ye"/></svg><div class="t"><div class="n">开源项目周榜 <span class="cat">开发</span></div><div class="by">@mei 分享 · 每周五 20:00</div></div><span class="pay">订阅者平摊</span></div>
           <p>GitHub 本周增长最快的 10 个 AI 相关项目，附一句话介绍。</p>
           <div class="sf"><span class="cost">9 人订阅 · 每次约 <b>3,600</b> token / 人</span><button class="sub">订阅</button></div>
         </div>
       </div>
+      <p class="more">上滑加载更多 · 共 128 个</p>
     </div></div>
   </section>
 
