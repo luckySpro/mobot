@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mobot 1.0 效果图</title>
+<!-- 效果图：静态样稿，确认后再写正式界面代码。配色：鉴色设计令牌（苍筤主题）。 -->
+<style>
+:root {
+  --bg: #F8F4ED; --surface: #FFFEF8; --inset: #F5F0E6;          /* 汉白玉 象牙白 米白 */
+  --line: #DAD4CB; --line-strong: #BBB5AC;                      /* 浅灰 铅灰 */
+  --text: #1D1B1C; --text-2: #3B3A3E; --text-3: #424B50;        /* 墨色 松烟墨 鸦青 */
+  --accent: #2E5D4A; --accent-soft: #EEF7F2; --on-accent: #FFFEF8; /* 苍筤 月白 象牙白 */
+  --ok: #2E5D4A; --ok-bg: #EEF7F2; --warn: #806332; --warn-bg: #F9F4DC;
+  --danger: #9E2F2F; --danger-bg: #F2CAC9; --info: #2A3C5C; --info-bg: #E6F2FF;
+  --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+  --sans: "Noto Sans SC", "PingFang SC", "WenQuanYi Zen Hei", system-ui, sans-serif;
+}
+:root[data-theme="dark"] {
+  --bg: #1A1A1A; --surface: #2E2E2E; --inset: #3B3A3E;          /* 玄色 墨韵黑 松烟墨 */
+  --line: #867E76; --line-strong: #A49C93;                      /* 瓦灰 中灰 */
+  --text: #F8F4ED; --text-2: #E4DFD7; --text-3: #BBB5AC;        /* 汉白玉 珍珠灰 铅灰 */
+  --accent: #7BC092; --accent-soft: #1A3B2E; --on-accent: #1A1A1A; /* 梅子青 墨绿 玄色 */
+  --ok: #7BC092; --ok-bg: #1A3B2E; --warn: #F8C471; --warn-bg: #4D4030;
+  --danger: #F2B9B2; --danger-bg: #481E1C; --info: #C3D7DF; --info-bg: #1A3A5F;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); }
+h1, h2, h3 { font-family: var(--serif); font-weight: 600; margin: 0; }
+button { font: inherit; cursor: pointer; }
+.page { display: none; min-height: 100vh; }
+.page.on { display: flex; flex-direction: column; }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { font-family: var(--serif); font-size: 18px; color: var(--accent); font-weight: 700; }
+.spacer { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--text-3); background: var(--inset); white-space: nowrap; }
+.chip.ok { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+.chip.warn { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+.chip.info { color: var(--info); background: var(--info-bg); border-color: transparent; }
+.btn { white-space: nowrap; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); border-radius: 8px; padding: 6px 14px; }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--accent); padding: 6px 8px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
+.muted { color: var(--text-3); font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.field label { font-size: 13px; color: var(--text-2); }
+.input { border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); border-radius: 8px; padding: 8px 12px; font: inherit; width: 100%; min-width: 0; }
+
+/* 登录 */
+#login { align-items: center; justify-content: center; padding: 24px; }
+#login .card { width: 100%; max-width: 380px; padding: 28px; }
+#login h1 { font-size: 26px; color: var(--accent); }
+
+/* 对话 */
+.chat { flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 14px; max-width: 760px; width: 100%; margin: 0 auto; }
+.msg-user { align-self: flex-end; background: var(--accent-soft); color: var(--text); padding: 10px 14px; border-radius: 12px 12px 2px 12px; max-width: 85%; overflow-wrap: anywhere; }
+.tool { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 8px 12px; font-size: 13px; color: var(--text-3); background: var(--inset); }
+.result h3 { font-size: 17px; margin-bottom: 6px; }
+.result .meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.result p { margin: 6px 0; color: var(--text-2); overflow-wrap: anywhere; }
+.result .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.composer { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 8px; }
+.composer .input { flex: 1; }
+
+/* 用量 */
+.wrap { padding: 16px; max-width: 760px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.big { font-family: var(--serif); font-size: 32px; font-weight: 700; color: var(--text); }
+.bar { height: 10px; background: var(--inset); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+.bar > i { display: block; height: 100%; width: 37%; background: var(--accent); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.stats .card { padding: 12px; }
+.ledger { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ledger th, .ledger td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+.ledger th { color: var(--text-3); font-weight: 500; }
+.ledger td:nth-child(4), .ledger td:first-child { white-space: nowrap; }
+.num { text-align: right !important; font-variant-numeric: tabular-nums; }
+
+/* 设置中心 */
+.settings { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+.nav { background: var(--inset); border-right: 1px solid var(--line); padding: 12px 8px; }
+.nav a { display: flex; justify-content: space-between; padding: 8px 12px; border-radius: 8px; color: var(--text-2); text-decoration: none; font-size: 14px; }
+.nav a.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav a span { color: var(--text-3); font-size: 12px; }
+.panel { padding: 20px 24px 96px; min-width: 0; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+.item { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.item .k { font-weight: 600; }
+.item code { font-size: 12px; color: var(--text-3); }
+.item .ctl { display: flex; flex-direction: column; gap: 6px; }
+.item .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.switch { width: 40px; height: 22px; border-radius: 999px; background: var(--line-strong); position: relative; border: 0; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); }
+.switch.on { background: var(--accent); }
+.switch.on::after { left: 21px; }
+.savebar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 12px 24px; background: var(--warn-bg); color: var(--warn); border-top: 1px solid var(--line); }
+.log { margin-top: 20px; }
+.log li { margin: 4px 0; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .settings { grid-template-columns: minmax(0, 1fr); }
+  .nav { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); gap: 4px; }
+  .nav a { white-space: nowrap; }
+  .nav a span { display: none; }
+  .panel { padding: 16px 16px 120px; }
+  .topbar { flex-wrap: wrap; }
+  .topbar .search { order: 9; max-width: none !important; flex-basis: 100%; }
+  .savebar { padding: 10px 16px; font-size: 13px; }
+  .item { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .stats .big { font-size: 17px !important; }
+  .stats .card { padding: 10px; }
+}
+</style>
+</head>
+<body>
+
+<!-- 1 登录 -->
+<section class="page" id="login">
+  <div class="card">
+    <h1>mobot</h1>
+    <p class="muted">云端常驻的 AI 助手。账号由管理员创建。</p>
+    <div class="field"><label>用户名</label><input class="input" value="dicky"></div>
+    <div class="field"><label>密码</label><input class="input" type="password" value="••••••••••"></div>
+    <div class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" checked> <span class="muted">在此设备保持登录 30 天</span></div>
+    <button class="btn primary" style="width:100%;padding:10px">登录</button>
+  </div>
+</section>
+
+<!-- 2 对话 + 结果卡 -->
+<section class="page" id="chat">
+  <div class="topbar"><span class="brand">mobot</span><span class="chip">新对话</span><span class="spacer"></span><span class="chip ok">余额 63 万 token</span></div>
+  <div class="chat">
+    <div class="msg-user">每天早上 9 点帮我汇总 Hacker News 前 10 条和 AI 相关的讨论，中文，三句话以内一条。</div>
+    <div class="tool">▸ 调用工具 http.fetch · news.ycombinator.com · 1.2 秒</div>
+    <div class="tool">▸ 使用技能 hn-digest v3 · 模型 主力（gpt-5.2）</div>
+    <div class="card result">
+      <h3>HN 每日 AI 摘要 · 12 月 13 日</h3>
+      <div class="meta"><span class="chip info">版本 2 / 2</span><span class="chip">技能 hn-digest v3</span><span class="chip">8,412 token</span><span class="chip">来源 10</span></div>
+      <p>1. 开源推理框架发布 0.9，长上下文吞吐提升约 40%，评论关注显存占用。</p>
+      <p>2. 一篇关于智能体评测“刷榜”的长文引发讨论，多数人认为需要私有测试集。</p>
+      <p class="muted">…另有 8 条，展开查看</p>
+      <div class="actions"><button class="btn">继续修改</button><button class="btn">换模型重跑</button><button class="btn">对比版本</button><button class="btn primary">设为每天 9:00</button><button class="btn ghost">沉淀为技能</button></div>
+    </div>
+  </div>
+  <div class="composer"><input class="input" placeholder="说点什么，或选中结果中的一段让我改…"><button class="btn primary">发送</button></div>
+</section>
+
+<!-- 3 用量与额度 -->
+<section class="page" id="usage">
+  <div class="topbar"><span class="brand">mobot</span><span class="chip">用量与额度</span><span class="spacer"></span><button class="btn">兑换码充值</button></div>
+  <div class="wrap">
+    <div class="card">
+      <div class="muted">平台额度余额</div>
+      <div class="big">630,412 <span class="muted" style="font-size:14px">/ 1,000,000 token</span></div>
+      <div class="bar"><i></i></div>
+      <p class="muted" style="margin:8px 0 0">已用 37%。余额低于 20% 时提醒；用完后平台 Key 的任务会暂停，你自己的 Key 不受影响。</p>
+    </div>
+    <div class="stats">
+      <div class="card"><div class="muted">今日</div><div class="big" style="font-size:22px">24,180</div><div class="muted">token · 平台 Key</div></div>
+      <div class="card"><div class="muted">本月</div><div class="big" style="font-size:22px">369,588</div><div class="muted">token · 平台 Key</div></div>
+      <div class="card"><div class="muted">自有 Key（只记账）</div><div class="big" style="font-size:22px">152,004</div><div class="muted">token · 本月</div></div>
+    </div>
+    <div class="card">
+      <h3 style="font-size:16px;margin-bottom:8px">最近记录</h3>
+      <table class="ledger">
+        <tr><th>时间</th><th>任务</th><th>模型</th><th>Key</th><th class="num">扣减</th></tr>
+        <tr><td>09:00</td><td>HN 每日 AI 摘要</td><td>gpt-5.2 ×1</td><td>平台</td><td class="num">−8,412</td></tr>
+        <tr><td>08:30</td><td>汇率提醒</td><td>deepseek ×1</td><td>平台</td><td class="num">−1,206</td></tr>
+        <tr><td>昨天 22:14</td><td>对话：周报润色</td><td>claude ×1</td><td>自有</td><td class="num">0</td></tr>
+        <tr><td>昨天 10:02</td><td>兑换码 MB-7Q2K</td><td>—</td><td>—</td><td class="num" style="color:var(--ok)">+200,000</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- 4 设置中心（管理员） -->
+<section class="page" id="settings">
+  <div class="topbar"><span class="brand">mobot</span><span class="chip">设置中心 · 管理员</span><span class="spacer"></span><input class="input search" style="max-width:220px" placeholder="搜索配置项"><button class="btn">导入 / 导出</button></div>
+  <div class="settings">
+    <nav class="nav">
+      <a class="on" href="#">额度与计费 <span>6</span></a>
+      <a href="#">模型与价格 <span>4</span></a>
+      <a href="#">用户与权限 <span>4</span></a>
+      <a href="#">调度与运行 <span>5</span></a>
+      <a href="#">通知 <span>3</span></a>
+      <a href="#">出口与安全 <span>4</span></a>
+      <a href="#">客户端与升级 <span>3</span></a>
+    </nav>
+    <div class="panel">
+      <div class="panel-head"><h2 style="font-size:20px">额度与计费</h2><span class="chip warn">1 项未保存</span><span class="spacer"></span><button class="btn ghost">本类恢复默认</button></div>
+
+      <div class="item">
+        <div><div class="k">新用户赠送额度</div><code>quota.signup_grant</code><div class="muted">管理员创建账号时自动发放，单位 token。只影响之后创建的账号。</div></div>
+        <div class="ctl"><input class="input" value="1,000,000"><div class="row"><span class="chip">默认值</span></div></div>
+      </div>
+      <div class="item">
+        <div><div class="k">余额预警比例</div><code>quota.warn_ratio</code><div class="muted">余额低于该比例时推送提醒。范围 0–100%。</div></div>
+        <div class="ctl"><input class="input" value="10%"><div class="row"><span class="chip warn">已修改 · 未保存</span><button class="btn ghost">恢复默认 20%</button></div></div>
+      </div>
+      <div class="item">
+        <div><div class="k">允许透支</div><code>quota.overdraft_tokens</code><div class="muted">余额为 0 后最多还能用多少 token 来结束当前一轮。0 表示立即熔断。</div></div>
+        <div class="ctl"><input class="input" value="20,000"><div class="row"><span class="chip info">已修改</span><button class="btn ghost">恢复默认 0</button></div></div>
+      </div>
+      <div class="item">
+        <div><div class="k">自有 Key 扣减额度</div><code>quota.byok_deduct</code><div class="muted">用户使用自己的模型 Key 时是否扣平台额度。关闭时只记账。</div></div>
+        <div class="ctl"><div class="row"><button class="switch"></button><span class="muted">关闭</span><span class="chip">默认值</span></div></div>
+      </div>
+      <div class="item">
+        <div><div class="k">兑换码默认面值</div><code>quota.redeem_default</code><div class="muted">生成兑换码时预填的面值，单位 token。</div></div>
+        <div class="ctl"><input class="input" value="200,000"><div class="row"><span class="chip">默认值</span></div></div>
+      </div>
+
+      <div class="log">
+        <h3 style="font-size:15px">最近变更</h3>
+        <ul>
+          <li>12-13 10:12 · dicky · 允许透支：0 → 20,000 · <a href="#" style="color:var(--accent)">回滚</a></li>
+          <li>12-12 21:40 · dicky · 模型倍率 claude-opus：1 → 3 · <a href="#" style="color:var(--accent)">回滚</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="savebar"><span>余额预警比例：20% → 10%</span><span class="spacer"></span><button class="btn">放弃</button><button class="btn primary">保存（立即生效）</button></div>
+</section>
+
+<script>
+const q = new URLSearchParams(location.search);
+document.documentElement.dataset.theme = q.get('theme') || 'light';
+document.getElementById(q.get('page') || 'chat').classList.add('on');
+</script>
+</body>
+</html>
