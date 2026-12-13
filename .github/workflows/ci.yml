@@ -26,7 +26,18 @@ jobs:
       - run: cargo test --locked --workspace
       - name: TypeScript 类型与 Rust DTO 一致
         run: git diff --exit-code -- web/src/api/types || (echo "api-types 改了但没提交重新导出的 TS 类型" && exit 1)
-      - name: 构建 release 二进制
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: 前端类型检查与构建
+        working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: 构建 release 二进制（内嵌 web/dist）
         run: cargo build --locked --release -p mobot-server
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<title>mobot</title>
+<script>
+  // 先应用主题，避免闪白。
+  try { const t = localStorage.getItem('mobot.theme'); if (t) document.documentElement.dataset.theme = t } catch {}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

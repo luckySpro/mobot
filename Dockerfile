@@ -1,7 +1,16 @@
 # mobot 单文件服务镜像：构建阶段编译，运行阶段只有一个二进制。
+FROM node:22-bookworm-slim AS web
+WORKDIR /web
+RUN corepack enable
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
 FROM rust:1.97-bookworm AS build
 WORKDIR /src
 COPY . .
+COPY --from=web /web/dist web/dist
 RUN cargo build --locked --release -p mobot-server && strip target/release/mobot
 
 FROM debian:bookworm-slim

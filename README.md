@@ -29,3 +29,22 @@ Rust（Axum、SeaORM + SQLite、apalis、Rig）· Tauri 2 · Vue 3 + Vite · Age
 - 界面先出效果图，确认后再写代码；配色用鉴色（中国传统色）设计令牌。
 
 © M&J Group · 473276@qq.com
+
+## 截图
+
+真实服务（`target/release/mobot`）+ 演示账号，由 `node tools/app-shot.js http://127.0.0.1:8080 docs/screenshots/app` 生成。
+
+| 会话首页（深色，手机） | 抽屉（深色，手机） |
+| --- | --- |
+| ![](docs/screenshots/app/home-dark-mobile.png) | ![](docs/screenshots/app/drawer-dark-mobile.png) |
+| 设置中心，有一项未保存（深色，电脑） | 用户管理（浅色，电脑） |
+| ![](docs/screenshots/app/settings-dark-desktop.png) | ![](docs/screenshots/app/users-light-desktop.png) |
+
+## 本地开发
+
+```sh
+cd web && pnpm install && pnpm build && cd ..   # 前端产物嵌进二进制
+cargo run -p mobot-server -- create-admin --username admin   # 密码取环境变量 MOBOT_ADMIN_PASSWORD
+cargo run -p mobot-server -- serve
+# 前端热更新：另开终端 cd web && pnpm dev（/api 代理到 127.0.0.1:8080）
+```
