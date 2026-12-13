@@ -37,6 +37,8 @@ jobs:
       - name: 前端类型检查与构建
         working-directory: web
         run: pnpm install --frozen-lockfile && pnpm build
+      - name: 多语言词典完整性（英文、日文必须覆盖所有界面文字）
+        run: python3 tools/i18n_check.py
       - name: 构建 release 二进制（内嵌 web/dist）
         run: cargo build --locked --release -p mobot-server
       - uses: actions/upload-artifact@v4

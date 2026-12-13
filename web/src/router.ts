@@ -20,6 +20,7 @@ export const router = createRouter({
         { path: 'overview', name: 'overview', component: () => import('./views/Overview.vue'), meta: { admin: true } },
         { path: 'usage', name: 'usage', component: () => import('./views/Usage.vue') },
         { path: 'keys', name: 'keys', component: () => import('./views/Keys.vue') },
+        { path: 'egress', name: 'egress', component: () => import('./views/Egress.vue'), meta: { admin: true } },
         { path: 'codes', name: 'codes', component: () => import('./views/Codes.vue'), meta: { admin: true } },
         { path: 'devices', name: 'devices', component: () => import('./views/Devices.vue') },
         { path: 'settings', name: 'settings', component: () => import('./views/Settings.vue'), meta: { admin: true } },

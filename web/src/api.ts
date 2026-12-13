@@ -1,3 +1,4 @@
+import { tr } from './i18n'
 import type { ApiError } from './api/types/ApiError'
 
 const TOKEN_KEY = 'mobot.token'
@@ -30,14 +31,14 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   try {
     res = await fetch(`/api${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
-    throw new HttpError(0, { code: 'network', message: '连不上服务器，请检查网络后重试' })
+    throw new HttpError(0, { code: 'network', message: tr('连不上服务器，请检查网络后重试') })
   }
   if (res.status === 204) return undefined as T
   const text = await res.text()
   const data = text ? JSON.parse(text) : undefined
   if (!res.ok) {
     if (res.status === 401 && path !== '/auth/login') onUnauthorized()
-    throw new HttpError(res.status, data ?? { code: 'http', message: `请求失败（${res.status}）` })
+    throw new HttpError(res.status, data ?? { code: 'http', message: tr('请求失败（{0}）', res.status) })
   }
   return data as T
 }
@@ -57,7 +58,7 @@ export async function streamPost(path: string, body: unknown, onEvent: (name: st
   try {
     res = await fetch(`/api${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal })
   } catch {
-    throw new HttpError(0, { code: 'network', message: '连不上服务器，请检查网络后重试' })
+    throw new HttpError(0, { code: 'network', message: tr('连不上服务器，请检查网络后重试') })
   }
   if (!res.ok || !res.body) {
     const text = await res.text()
@@ -65,7 +66,7 @@ export async function streamPost(path: string, body: unknown, onEvent: (name: st
     try {
       data = JSON.parse(text)
     } catch {
-      data = { code: 'http', message: `请求失败（${res.status}）` }
+      data = { code: 'http', message: tr('请求失败（{0}）', res.status) }
     }
     if (res.status === 401) onUnauthorized()
     throw new HttpError(res.status, data)

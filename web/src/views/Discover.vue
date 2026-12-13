@@ -6,7 +6,7 @@ import Mascot from '../components/Mascot.vue'
 import { get, post, put } from '../api'
 import { errText, fmtTokens, loadConvs, store } from '../store'
 import { session, toast } from '../session'
-import { payLabel, t } from '../i18n'
+import { payLabel, t, tr } from '../i18n'
 import type { DiscoverPage } from '../api/types/DiscoverPage'
 import type { Share } from '../api/types/Share'
 import type { Conversation } from '../api/types/Conversation'
@@ -14,7 +14,7 @@ import type { Task } from '../api/types/Task'
 
 const router = useRouter()
 const page = ref<DiscoverPage | null>(null)
-const cat = ref('全部')
+const cat = ref(tr('全部'))
 const pays = ref<Set<string>>(new Set(['platform', 'split', 'owner']))
 const sort = ref<'hot' | 'new' | 'cheap'>('hot')
 const q = ref('')
@@ -22,7 +22,7 @@ const isAdmin = computed(() => session.user?.role === 'admin')
 const name = computed(() => session.user?.display_name || session.user?.username || '')
 const greeting = computed(() => {
   const h = new Date().getHours()
-  return h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好'
+  return h < 5 ? tr('夜深了') : h < 11 ? tr('早上好') : h < 13 ? tr('中午好') : h < 18 ? tr('下午好') : tr('晚上好')
 })
 const mascots = ['yun', 'yin', 'ye', 'zi', 'mo']
 const mascotFor = (s: Share) => mascots[(page.value?.categories.indexOf(s.category) ?? 0) % mascots.length] || 'mo'
@@ -31,7 +31,7 @@ async function load() {
   page.value = await get<DiscoverPage>('/discover')
 }
 onMounted(() => {
-  load().catch(() => toast('加载失败'))
+  load().catch(() => toast(tr('加载失败')))
   if (!store.convsLoaded) loadConvs()
 })
 
@@ -49,7 +49,7 @@ const counts = computed(() => {
   return m
 })
 const shown = computed(() => {
-  let xs = (page.value?.items ?? []).filter((s) => (cat.value === '全部' || s.category === cat.value) && pays.value.has(s.pay_mode))
+  let xs = (page.value?.items ?? []).filter((s) => (cat.value === tr('全部') || s.category === cat.value) && pays.value.has(s.pay_mode))
   const kw = q.value.trim().toLowerCase()
   if (kw) xs = xs.filter((s) => (s.title + s.description + s.owner).toLowerCase().includes(kw))
   const cost = (s: Share) => perHead(s) ?? Number.MAX_SAFE_INTEGER
@@ -68,10 +68,10 @@ async function subscribe(s: Share) {
   try {
     const c = await post<Conversation>(`/shares/${s.id}/subscribe`)
     await loadConvs()
-    toast(`已订阅“${s.title}”`)
+    toast(tr('已订阅“{0}”', s.title))
     router.push({ name: 'chat', params: { id: c.id } })
   } catch (e) {
-    toast(errText(e, '订阅失败'))
+    toast(errText(e, tr('订阅失败')))
   }
 }
 function openSub(s: Share) {
@@ -82,19 +82,19 @@ async function copy(s: Share) {
   try {
     const x = await post<Task>(`/shares/${s.id}/copy`)
     loadConvs()
-    toast('已复制成你的任务，改好后记得启用')
+    toast(tr('已复制成你的任务，改好后记得启用'))
     router.push({ name: 'task', params: { id: x.id } })
   } catch (e) {
-    toast(errText(e, '复制失败'))
+    toast(errText(e, tr('复制失败')))
   }
 }
 async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
   try {
     const x = await put<Share>(`/admin/shares/${s.id}`, { pay_mode: payMode, enabled, category: null })
     Object.assign(s, x)
-    toast('已更新')
+    toast(tr('已更新'))
   } catch (e) {
-    toast(errText(e, '更新失败'))
+    toast(errText(e, tr('更新失败')))
   }
 }
 </script>
@@ -111,31 +111,31 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
     <div class="bar">
       <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <span class="sp" />
-      <RouterLink :to="{ name: 'tasks' }" class="btn sec"><Icon name="share" :size="16" />分享我的任务</RouterLink>
+      <RouterLink :to="{ name: 'tasks' }" class="btn sec"><Icon name="share" :size="16" />{{ tr('分享我的任务') }}</RouterLink>
     </div>
     <div class="scroll">
       <header class="hello">
         <h1>{{ greeting }}，{{ name }}</h1>
-        <p>订阅别人分享的能力，到点自动收到结果；同一次运行发给所有人，不重复花算力。</p>
+        <p>{{ tr('订阅别人分享的能力，到点自动收到结果；同一次运行发给所有人，不重复花算力。') }}</p>
       </header>
       <div class="dcats">
-        <button :class="{ on: cat === '全部' }" @click="cat = '全部'">全部 <small>{{ page?.items.length ?? 0 }}</small></button>
+        <button :class="{ on: cat === tr('全部') }" @click="cat = tr('全部')">{{ tr('全部') }} <small>{{ page?.items.length ?? 0 }}</small></button>
         <button v-for="c in page?.categories ?? []" :key="c" :class="{ on: cat === c }" @click="cat = c">{{ c }} <small>{{ counts[c] ?? 0 }}</small></button>
       </div>
       <div class="dtools">
         <button v-for="p in ['platform', 'split', 'owner']" :key="p" class="pay" :data-pay="p" :class="{ off: !pays.has(p) }" @click="togglePay(p)">{{ payLabel(p) }}</button>
         <span class="sp" />
         <div class="seg">
-          <button :class="{ on: sort === 'hot' }" @click="sort = 'hot'">最热</button>
-          <button :class="{ on: sort === 'new' }" @click="sort = 'new'">最新</button>
-          <button :class="{ on: sort === 'cheap' }" @click="sort = 'cheap'">最省</button>
+          <button :class="{ on: sort === 'hot' }" @click="sort = 'hot'">{{ tr('最热') }}</button>
+          <button :class="{ on: sort === 'new' }" @click="sort = 'new'">{{ tr('最新') }}</button>
+          <button :class="{ on: sort === 'cheap' }" @click="sort = 'cheap'">{{ tr('最省') }}</button>
         </div>
       </div>
-      <div class="searchrow"><Icon name="search" :size="18" /><input v-model="q" :placeholder="t('search')" aria-label="搜索能力"></div>
-      <p v-if="!page" class="empty">加载中…</p>
+      <div class="searchrow"><Icon name="search" :size="18" /><input v-model="q" :placeholder="t('search')" :aria-label="tr('搜索能力')"></div>
+      <p v-if="!page" class="empty">{{ tr('加载中…') }}</p>
       <div v-else-if="!shown.length" class="empty">
-        <p>{{ page.items.length ? '没有符合条件的能力' : '还没有人分享能力。' }}</p>
-        <p v-if="!page.items.length" class="muted">在“定时任务”里打开一个任务，点“分享”，它就会出现在这里。</p>
+        <p>{{ page.items.length ? tr('没有符合条件的能力') : tr('还没有人分享能力。') }}</p>
+        <p v-if="!page.items.length" class="muted">{{ tr('在“定时任务”里打开一个任务，点“分享”，它就会出现在这里。') }}</p>
       </div>
       <div class="shares">
         <article v-for="s in shown" :key="s.id" class="share" :data-pay="s.pay_mode" :class="{ off: !s.enabled }">
@@ -148,26 +148,26 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
           <div class="sf">
             <span class="pay">{{ payLabel(s.pay_mode) }}</span>
             <span class="cost">
-              <template v-if="perHead(s) === 0"><b>免费</b></template>
-              <template v-else-if="perHead(s) != null">约 <b>{{ fmtTokens(perHead(s)!) }}</b> token/次</template>
-              <template v-else>还没运行过</template>
-              · {{ s.subscribers }} 人订阅
+              <template v-if="perHead(s) === 0"><b>{{ tr('免费') }}</b></template>
+              <template v-else-if="perHead(s) != null">{{ tr('约') }} <b>{{ fmtTokens(perHead(s)!) }}</b> {{ tr('token/次') }}</template>
+              <template v-else>{{ tr('还没运行过') }}</template>
+              · {{ s.subscribers }} {{ tr('人订阅') }}
             </span>
-            <button v-if="s.mine" class="sub done" @click="router.push({ name: 'task', params: { id: s.task_id } })">我的</button>
-            <button v-else-if="s.subscribed" class="sub done" @click="openSub(s)">已订阅</button>
-            <button v-else class="sub" :disabled="!s.enabled" @click="subscribe(s)">订阅</button>
+            <button v-if="s.mine" class="sub done" @click="router.push({ name: 'task', params: { id: s.task_id } })">{{ tr('我的') }}</button>
+            <button v-else-if="s.subscribed" class="sub done" @click="openSub(s)">{{ tr('已订阅') }}</button>
+            <button v-else class="sub" :disabled="!s.enabled" @click="subscribe(s)">{{ tr('订阅') }}</button>
           </div>
           <div class="ops">
-            <button v-if="!s.mine" class="lnk" @click="copy(s)"><Icon name="copy" :size="14" />复制成我的任务</button>
+            <button v-if="!s.mine" class="lnk" @click="copy(s)"><Icon name="copy" :size="14" />{{ tr('复制成我的任务') }}</button>
             <template v-if="isAdmin">
               <span class="sp" />
-              <select class="mini" :value="s.pay_mode_override ? s.pay_mode : ''" aria-label="出钱方式" @change="adminSet(s, ($event.target as HTMLSelectElement).value || null, s.enabled)">
-                <option value="">跟随默认（{{ payLabel(page?.default_pay_mode) }}）</option>
+              <select class="mini" :value="s.pay_mode_override ? s.pay_mode : ''" :aria-label="tr('出钱方式')" @change="adminSet(s, ($event.target as HTMLSelectElement).value || null, s.enabled)">
+                <option value="">{{ tr('跟随默认（') }}{{ payLabel(page?.default_pay_mode) }}）</option>
                 <option value="split">{{ payLabel('split') }}</option>
                 <option value="owner">{{ payLabel('owner') }}</option>
                 <option value="platform">{{ payLabel('platform') }}</option>
               </select>
-              <button class="lnk" @click="adminSet(s, s.pay_mode_override ? s.pay_mode : null, !s.enabled)">{{ s.enabled ? '下架' : '上架' }}</button>
+              <button class="lnk" @click="adminSet(s, s.pay_mode_override ? s.pay_mode : null, !s.enabled)">{{ s.enabled ? tr('下架') : tr('上架') }}</button>
             </template>
           </div>
         </article>

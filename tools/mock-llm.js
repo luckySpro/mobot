@@ -16,9 +16,14 @@ http.createServer((req, res) => {
     try { j = JSON.parse(body); } catch {}
     if (!j.stream) {
       const sys = (j.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
-      const hit = results.find(([k]) => sys.includes(k)) || results[0];
+      let content = (results.find(([k]) => sys.includes(k)) || results[0])[1];
+      // 修改结果：按“第二条写详细一点”改原文第二条，其余不动。
+      const m = sys.match(/【原结果】\n([\s\S]*?)\n\n【修改要求】/);
+      if (m) {
+        content = m[1].replace(/^2\. (.*)$/m, '2. $1。框架支持离线模型与插件沙箱，安装包不到 20 MB，适合在个人电脑上长期运行').replace(/\n\n> 以上为演示数据。$/, '\n\n> 以上为演示数据（已按要求修改第 2 条）。');
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: hit[1] } }], usage: { prompt_tokens: 420, completion_tokens: 180 } }));
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }], usage: { prompt_tokens: 420, completion_tokens: 180 } }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });

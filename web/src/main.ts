@@ -4,9 +4,7 @@ import { router } from './router'
 import { loadMe, session } from './session'
 import { setUnauthorizedHandler, setToken } from './api'
 import './styles.css'
-import { i18n } from './i18n'
-
-document.documentElement.lang = i18n.lang
+import { loadLang, tr } from './i18n'
 
 setUnauthorizedHandler(() => {
   setToken(null)
@@ -14,4 +12,8 @@ setUnauthorizedHandler(() => {
   router.replace({ name: 'login', query: { next: router.currentRoute.value.fullPath } })
 })
 
-loadMe().then(() => createApp(App).use(router).mount('#app'))
+Promise.all([loadLang(), loadMe()]).then(() => {
+  const app = createApp(App).use(router)
+  app.config.globalProperties.tr = tr
+  app.mount('#app')
+})

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
-import { payLabel, t } from '../i18n'
+import { payLabel, t, tr } from '../i18n'
 import { session, toast } from '../session'
 import { errText, fmtTokens, loadConvs, loadUsage, store } from '../store'
 import { renderMarkdown } from '../md'
@@ -45,7 +45,7 @@ async function load() {
     if (!store.convsLoaded) await loadConvs()
   } catch (e) {
     if (e instanceof HttpError && e.status === 404) notFound.value = true
-    else toast(e instanceof HttpError ? e.message : '加载失败')
+    else toast(e instanceof HttpError ? e.message : tr('加载失败'))
   } finally {
     loading.value = false
     scrollDown()
@@ -55,32 +55,32 @@ async function load() {
 
 const subtitle = computed(() => {
   const c = conv.value
-  if (!c) return '小墨 · 通用助手'
-  if (c.kind === 'task') return `定时任务 · ${c.schedule_text ?? ''}`
-  if (c.kind === 'subscription') return `订阅 · ${c.schedule_text ?? ''}`
-  return '小墨 · 通用助手'
+  if (!c) return tr('小墨 · 通用助手')
+  if (c.kind === 'task') return tr('定时任务 · {0}', c.schedule_text ?? '')
+  if (c.kind === 'subscription') return tr('订阅 · {0}', c.schedule_text ?? '')
+  return tr('小墨 · 通用助手')
 })
 async function runNow() {
   const tid = conv.value?.task_id
   if (!tid) return
   try {
     await post(`/tasks/${tid}/run`, { model_id: null })
-    toast('已开始运行，结果稍后出现在这里')
+    toast(tr('已开始运行，结果稍后出现在这里'))
     setTimeout(async () => {
       msgs.value = await get<Message[]>(`/conversations/${id}/messages`)
       scrollDown()
     }, 5000)
   } catch (e) {
-    toast(errText(e, '运行失败'))
+    toast(errText(e, tr('运行失败')))
   }
 }
 
 function meta(m: Message): string {
   if (m.role !== 'assistant' || m.status !== 'done') return ''
-  const parts = [m.kind === 'result' ? '定时结果' : '', m.model ?? '']
+  const parts = [m.kind === 'result' ? tr('定时结果') : '', m.model ?? '']
   if (m.input_tokens != null) parts.push(`${fmtTokens((m.input_tokens ?? 0) + (m.output_tokens ?? 0))} token`)
-  if (m.key_source === 'own') parts.push(m.charged ? `自有 Key · 扣 ${fmtTokens(m.charged)}` : '自有 Key · 不扣额度')
-  else if (m.charged != null) parts.push(`扣 ${fmtTokens(m.charged)}`)
+  if (m.key_source === 'own') parts.push(m.charged ? tr('自有 Key · 扣 {0}', fmtTokens(m.charged)) : tr('自有 Key · 不扣额度'))
+  else if (m.charged != null) parts.push(tr('扣 {0}', fmtTokens(m.charged)))
   return parts.filter(Boolean).join(' · ')
 }
 
@@ -118,7 +118,7 @@ async function send() {
   } catch (e) {
     draft.value = text
     if (e instanceof HttpError && (e.body.code === 'quota_exhausted' || e.body.code === 'unavailable')) blocked.value = { code: e.body.code, message: e.message }
-    else if (!(e instanceof DOMException)) toast(e instanceof HttpError ? e.message : '发送失败')
+    else if (!(e instanceof DOMException)) toast(e instanceof HttpError ? e.message : tr('发送失败'))
   } finally {
     busy.value = false
     abort = null
@@ -143,7 +143,7 @@ async function remove() {
   }
   await del(`/conversations/${id}`)
   store.convs = store.convs.filter((c) => c.id !== id)
-  toast('会话已删除')
+  toast(tr('会话已删除'))
   router.replace({ name: 'home' })
 }
 
@@ -153,25 +153,25 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <Mascot :name="conv?.kind === 'subscription' ? 'yun' : 'mo'" :size="36" />
-      <div class="t"><div class="n">{{ conv?.title ?? '小墨' }}</div><div class="s">{{ subtitle }}</div></div>
+      <div class="t"><div class="n">{{ conv?.title ?? tr('小墨') }}</div><div class="s">{{ subtitle }}</div></div>
       <span v-if="conv?.kind === 'subscription'" class="pay" :data-pay="conv.pay_mode">{{ payLabel(conv.pay_mode) }}</span>
       <template v-if="conv?.kind === 'task' && conv.task_id">
-        <button class="round sm" aria-label="立即运行" @click="runNow"><Icon name="play" :size="18" /></button>
-        <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" aria-label="任务设置"><Icon name="sliders" :size="18" /></RouterLink>
+        <button class="round sm" :aria-label="tr('立即运行')" @click="runNow"><Icon name="play" :size="18" /></button>
+        <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" :aria-label="tr('任务设置')"><Icon name="sliders" :size="18" /></RouterLink>
       </template>
-      <button class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? '再点一次确认删除' : '删除会话'" @click="remove">
-        <span v-if="confirmDelete" class="cf">确认删除</span><Icon v-else name="trash" :size="20" />
+      <button class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? tr('再点一次确认删除') : tr('删除会话')" @click="remove">
+        <span v-if="confirmDelete" class="cf">{{ tr('确认删除') }}</span><Icon v-else name="trash" :size="20" />
       </button>
     </div>
     <div ref="scroller" class="msgs">
       <div class="wrap">
-        <p v-if="loading" class="empty">加载中…</p>
-        <p v-else-if="notFound" class="empty">会话不存在或已删除。</p>
+        <p v-if="loading" class="empty">{{ tr('加载中…') }}</p>
+        <p v-else-if="notFound" class="empty">{{ tr('会话不存在或已删除。') }}</p>
         <template v-else>
           <div v-if="!msgs.length" class="bot"><Mascot name="mo" :size="32" /><div class="col"><div class="txt">
-            你好，{{ session.user?.display_name || session.user?.username }}。我是小墨，有什么想问的、想让我定时帮你做的，直接说就好。
+            {{ tr('你好，') }}{{ session.user?.display_name || session.user?.username }}{{ tr('。我是小墨，有什么想问的、想让我定时帮你做的，直接说就好。') }}
           </div></div></div>
           <template v-for="m in msgs" :key="m.id">
             <div v-if="m.kind === 'notice'" class="notice">{{ m.content }}</div>
@@ -179,7 +179,7 @@ onMounted(load)
             <div v-else class="bot">
               <Mascot name="mo" :size="32" />
               <div class="col">
-                <div v-if="m.status === 'error'" class="card errc"><div class="ch">没有完成</div><p>{{ m.content }}</p></div>
+                <div v-if="m.status === 'error'" class="card errc"><div class="ch">{{ tr('没有完成') }}</div><p>{{ m.content }}</p></div>
                 <div v-else class="txt md">
                   <span v-if="m.status === 'streaming' && !m.content" class="typing"><i /><i /><i /></span>
                   <div v-else v-html="renderMarkdown(m.content)" />
@@ -189,11 +189,11 @@ onMounted(load)
             </div>
           </template>
           <div v-if="blocked" class="card ask">
-            <div class="ch">{{ blocked.code === 'quota_exhausted' ? '额度用完了' : '还不能对话' }}</div>
+            <div class="ch">{{ blocked.code === 'quota_exhausted' ? tr('额度用完了') : tr('还不能对话') }}</div>
             <p>{{ blocked.message }}</p>
             <div class="acts">
-              <RouterLink v-if="blocked.code === 'quota_exhausted'" :to="{ name: 'usage' }" class="btn pri">充值或兑换</RouterLink>
-              <RouterLink :to="{ name: 'keys' }" class="btn sec">填写自己的 Key</RouterLink>
+              <RouterLink v-if="blocked.code === 'quota_exhausted'" :to="{ name: 'usage' }" class="btn pri">{{ tr('充值或兑换') }}</RouterLink>
+              <RouterLink :to="{ name: 'keys' }" class="btn sec">{{ tr('填写自己的 Key') }}</RouterLink>
             </div>
           </div>
         </template>
@@ -201,12 +201,12 @@ onMounted(load)
     </div>
     <div v-if="!notFound" class="composer"><div class="box">
       <textarea
-        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'chat' || !conv ? t('send') + '（输入 / 使用技能）' : '对结果追问'" aria-label="消息"
+        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'chat' || !conv ? t('send') + tr('（输入 / 使用技能）') : tr('对结果追问')" :aria-label="tr('消息')"
         @input="autosize" @keydown="onKey"
       />
-      <button class="send" aria-label="发送" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
+      <button class="send" :aria-label="tr('发送')" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
     </div>
-      <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">平台额度剩余 {{ fmtTokens(store.usage.balance) }} token，<RouterLink :to="{ name: 'usage' }">去充值</RouterLink></div>
+      <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余') }} {{ fmtTokens(store.usage.balance) }} token，<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>
   </div>
 </template>

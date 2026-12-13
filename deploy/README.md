@@ -32,6 +32,31 @@
 替换 `/usr/local/bin/mobot` 后 `sudo systemctl restart mobot`。数据库迁移在启动时自动执行；
 升级前 `deploy/backup.sh` 先备份一次。
 
+## 心跳告警
+
+服务里自带看门狗：调度器超过 2 分钟没检查、或有任务逾期超过设置中心“通知 · 逾期告警分钟数”，会给管理员的通知地址发消息（30 分钟内最多一次）。进程本身停掉时它发不出来，所以再加一个外部心跳：
+
+```sh
+sudo install -m 755 deploy/heartbeat.sh /opt/mobot/heartbeat.sh
+# crontab -e（mobot 用户）
+* * * * * MOBOT_URL=https://你的域名 ALERT_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/xxx /opt/mobot/heartbeat.sh
+```
+
+服务无响应或 `/api/health` 不是 `ok` 时发群通知，之后每 30 分钟重复一次，恢复后再发一条“已恢复”。
+
+## 脚本沙箱（可选）
+
+带脚本的技能（B 类）需要 Docker 和 gVisor：
+
+```sh
+sudo apt-get install -y docker.io
+# 按 https://gvisor.dev/docs/user_guide/install/ 安装 runsc 并注册为 Docker 运行时
+sudo usermod -aG docker mobot && sudo systemctl restart mobot
+docker pull python:3.12-slim
+```
+
+然后在“设置中心 · 出口”打开“脚本沙箱”，在“联网与沙箱”页点“运行自检”，看到“可用”即可。没开时，B 类技能只把说明交给模型，脚本不执行。
+
 ## 备份
 
 `deploy/backup.sh` 做在线一致性备份并上传 S3（需要实例上装 `sqlite3` 与 `aws` CLI，并给实例一个只允许写该桶的 IAM 凭证）。

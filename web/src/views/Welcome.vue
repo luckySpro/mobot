@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n'
 import { useRouter } from 'vue-router'
 import Mascot from '../components/Mascot.vue'
 import { newConversation } from '../store'
@@ -7,16 +8,16 @@ import { HttpError } from '../api'
 
 const router = useRouter()
 const ideas = [
-  { mascot: 'yun', text: '用三句话解释什么是大模型的上下文窗口' },
-  { mascot: 'ye', text: '帮我把这周做的事整理成一份周报提纲' },
-  { mascot: 'zi', text: '推荐 3 篇适合入门 AI Agent 的文章，并说明理由' },
+  { mascot: 'yun', text: tr('用三句话解释什么是大模型的上下文窗口') },
+  { mascot: 'ye', text: tr('帮我把这周做的事整理成一份周报提纲') },
+  { mascot: 'zi', text: tr('推荐 3 篇适合入门 AI Agent 的文章，并说明理由') },
 ]
 async function start(q?: string) {
   try {
     const c = await newConversation()
     router.push({ name: 'chat', params: { id: c.id }, query: q ? { q } : {} })
   } catch (e) {
-    toast(e instanceof HttpError ? e.message : '新建会话失败')
+    toast(e instanceof HttpError ? e.message : tr('新建会话失败'))
   }
 }
 </script>
@@ -25,12 +26,12 @@ async function start(q?: string) {
   <div class="page welcome">
     <div class="in">
       <Mascot name="mo" :size="96" />
-      <h2>和小墨聊点什么</h2>
-      <p class="muted">从左边选一个会话，或者试试下面这些</p>
+      <h2>{{ tr('和小墨聊点什么') }}</h2>
+      <p class="muted">{{ tr('从左边选一个会话，或者试试下面这些') }}</p>
       <div class="ideas">
         <button v-for="i in ideas" :key="i.text" class="idea" @click="start(i.text)"><Mascot :name="i.mascot" :size="28" /><span>{{ i.text }}</span></button>
       </div>
-      <button class="btn pri" @click="start()">新建会话</button>
+      <button class="btn pri" @click="start()">{{ tr('新建会话') }}</button>
     </div>
   </div>
 </template>

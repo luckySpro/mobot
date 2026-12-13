@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n'
 import { onMounted, reactive, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get, post, HttpError } from '../api'
@@ -27,7 +28,7 @@ async function create() {
     })
     await load()
   } catch (e) {
-    err.value = e instanceof HttpError ? e.body.details?.map((d) => d.message).join('；') || e.message : '生成失败'
+    err.value = e instanceof HttpError ? e.body.details?.map((d) => d.message).join('；') || e.message : tr('生成失败')
   } finally {
     busy.value = false
   }
@@ -36,45 +37,45 @@ async function copyAll() {
   const text = fresh.value.map((c) => `${c.code}  ${fmtTokens(c.amount)} token`).join('\n')
   try {
     await navigator.clipboard.writeText(text)
-    toast(`已复制 ${fresh.value.length} 个兑换码`)
+    toast(tr('已复制 {0} 个兑换码', fresh.value.length))
   } catch {
-    toast('复制失败，请手动选中复制')
+    toast(tr('复制失败，请手动选中复制'))
   }
 }
-onMounted(() => load().catch(() => toast('加载失败')))
+onMounted(() => load().catch(() => toast(tr('加载失败'))))
 </script>
 
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">兑换码</div><div class="s">生成后发给用户，在“用量与充值”里兑换成额度</div></div>
+      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <div class="t"><div class="n">{{ tr('兑换码') }}</div><div class="s">{{ tr('生成后发给用户，在“用量与充值”里兑换成额度') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
       <form class="group pad" @submit.prevent="create">
         <div class="grid4">
-          <label>数量<input v-model="form.count" class="field" inputmode="numeric"></label>
-          <label>面值（token）<input v-model="form.amount" class="field" inputmode="numeric" placeholder="默认见设置中心"></label>
-          <label>有效天数<input v-model="form.valid_days" class="field" inputmode="numeric" placeholder="不填不过期"></label>
-          <label>备注<input v-model="form.note" class="field" placeholder="如 12 月活动"></label>
+          <label>{{ tr('数量') }}<input v-model="form.count" class="field" inputmode="numeric"></label>
+          <label>{{ tr('面值（token）') }}<input v-model="form.amount" class="field" inputmode="numeric" :placeholder="tr('默认见设置中心')"></label>
+          <label>{{ tr('有效天数') }}<input v-model="form.valid_days" class="field" inputmode="numeric" :placeholder="tr('不填不过期')"></label>
+          <label>{{ tr('备注') }}<input v-model="form.note" class="field" :placeholder="tr('如 12 月活动')"></label>
         </div>
         <p v-if="err" class="err">{{ err }}</p>
-        <div class="acts"><button class="btn pri" :disabled="busy">生成</button></div>
+        <div class="acts"><button class="btn pri" :disabled="busy">{{ tr('生成') }}</button></div>
       </form>
       <div v-if="fresh.length" class="group pad freshbox">
-        <div class="fh"><b>新生成的 {{ fresh.length }} 个兑换码</b><button class="btn sec" @click="copyAll">全部复制</button></div>
-        <p class="muted tip">明文只显示这一次，离开页面后只能看到末四位。</p>
+        <div class="fh"><b>{{ tr('新生成的') }} {{ fresh.length }} {{ tr('个兑换码') }}</b><button class="btn sec" @click="copyAll">{{ tr('全部复制') }}</button></div>
+        <p class="muted tip">{{ tr('明文只显示这一次，离开页面后只能看到末四位。') }}</p>
         <pre>{{ fresh.map((c) => c.code).join('\n') }}</pre>
       </div>
-      <div class="gtitle">全部兑换码</div>
+      <div class="gtitle">{{ tr('全部兑换码') }}</div>
       <div class="group">
         <div v-for="c in list" :key="c.id" class="item">
           <div class="l">
-            <div class="k mono">…{{ c.hint }} · {{ fmtTokens(c.amount) }} token <span v-if="c.used_by" class="tag">已被 {{ c.used_by }} 兑换</span><span v-else-if="c.expires_at && c.expires_at < new Date().toISOString()" class="tag">已过期</span><span v-else class="tag ok">可用</span></div>
-            <div class="d">{{ c.note || '无备注' }} · 生成于 {{ fmtTime(c.created_at) }}<template v-if="c.expires_at"> · {{ fmtTime(c.expires_at) }} 过期</template><template v-if="c.used_at"> · 兑换于 {{ fmtTime(c.used_at) }}</template></div>
+            <div class="k mono">…{{ c.hint }} · {{ fmtTokens(c.amount) }} token <span v-if="c.used_by" class="tag">{{ tr('已被') }} {{ c.used_by }} {{ tr('兑换') }}</span><span v-else-if="c.expires_at && c.expires_at < new Date().toISOString()" class="tag">{{ tr('已过期') }}</span><span v-else class="tag ok">{{ tr('可用') }}</span></div>
+            <div class="d">{{ c.note || tr('无备注') }} {{ tr('· 生成于') }} {{ fmtTime(c.created_at) }}<template v-if="c.expires_at"> · {{ fmtTime(c.expires_at) }} {{ tr('过期') }}</template><template v-if="c.used_at"> {{ tr('· 兑换于') }} {{ fmtTime(c.used_at) }}</template></div>
           </div>
         </div>
-        <p v-if="!list.length" class="empty">还没有兑换码</p>
+        <p v-if="!list.length" class="empty">{{ tr('还没有兑换码') }}</p>
       </div>
     </div></div>
   </div>

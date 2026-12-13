@@ -1,6 +1,10 @@
 import { reactive } from 'vue'
 
-/** 界面语言：简体、繁体、英文、日文。先覆盖导航与通用按钮，页面正文逐步补齐。 */
+/**
+ * 界面语言：简体、繁体、英文、日文。
+ * t(key) 用于导航等固定词；tr('中文原文', ...参数) 用于页面文字，以简体原文为键查各语言词典，{0} {1} 按顺序替换。
+ * 切换语言会刷新页面，所以模块里的常量也能拿到正确语言。
+ */
 export type Lang = 'zh-CN' | 'zh-TW' | 'en' | 'ja'
 const KEY = 'mobot.lang'
 
@@ -24,10 +28,33 @@ export const LANGS: { id: Lang; label: string }[] = [
 ]
 
 export function setLang(l: Lang) {
-  i18n.lang = l
+  if (l === i18n.lang) return
   localStorage.setItem(KEY, l)
-  document.documentElement.lang = l
+  location.reload()
 }
+
+let dict: Record<string, string> = {}
+
+/** 启动时加载当前语言的词典（按需拆包，简体不加载）。 */
+export async function loadLang() {
+  document.documentElement.lang = i18n.lang
+  const loaders: Record<Lang, (() => Promise<{ default: Record<string, string> }>) | null> = {
+    'zh-CN': null,
+    'zh-TW': () => import('./locales/zh-TW'),
+    en: () => import('./locales/en'),
+    ja: () => import('./locales/ja'),
+  }
+  const f = loaders[i18n.lang]
+  if (f) dict = (await f().catch(() => ({ default: {} }))).default
+}
+
+export function tr(zh: string, ...args: unknown[]): string {
+  const s = dict[zh] ?? zh
+  return args.length ? s.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? '')) : s
+}
+
+/** 日期与时间按界面语言格式化。 */
+export const locale = () => i18n.lang
 
 const D: Record<string, [string, string, string, string]> = {
   discover: ['发现', '發現', 'Discover', '発見'],
@@ -40,6 +67,7 @@ const D: Record<string, [string, string, string, string]> = {
   settings: ['设置中心', '設定中心', 'Settings', '設定'],
   users: ['用户管理', '使用者管理', 'Users', 'ユーザー'],
   codes: ['兑换码', '兌換碼', 'Redeem codes', '引換コード'],
+  egress: ['联网与沙箱', '連網與沙箱', 'Network & sandbox', '通信とサンドボックス'],
   overview: ['用量总览', '用量總覽', 'Usage overview', '使用量の概要'],
   devices: ['我的设备', '我的裝置', 'My devices', 'デバイス'],
   appearance: ['外观', '外觀', 'Appearance', '外観'],

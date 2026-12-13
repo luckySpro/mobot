@@ -54,6 +54,18 @@ Rust（Axum、SeaORM + SQLite、apalis、Rig）· Tauri 2 · Vue 3 + Vite · Age
 | 技能（浅色，手机） | 订阅会话（深色，手机） |
 | ![](docs/screenshots/app12/skills-light-mobile.png) | ![](docs/screenshots/app12/sub-chat-dark-mobile.png) |
 
+### 补完第一阶段：版本对比、试运行、联网与沙箱、多语言
+
+由 `node tools/app-shot-13.js http://127.0.0.1:8080 docs/screenshots/app13` 生成。
+
+| 结果版本对比（浅色，电脑） | 按要求修改结果（深色，手机） |
+| --- | --- |
+| ![](docs/screenshots/app13/results-compare-light-desktop.png) | ![](docs/screenshots/app13/results-revise-dark-mobile.png) |
+| 技能试运行（深色，手机） | 联网与沙箱（深色，手机） |
+| ![](docs/screenshots/app13/skills-trial-dark-mobile.png) | ![](docs/screenshots/app13/egress-dark-mobile.png) |
+| 英文界面（浅色，手机） | 日文抽屉（深色，手机） |
+| ![](docs/screenshots/app13/i18n-results-light-mobile-en.png) | ![](docs/screenshots/app13/i18n-drawer-dark-mobile-ja.png) |
+
 ## 本地开发
 
 ```sh

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n'
 import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get, put, post, HttpError } from '../api'
@@ -72,14 +73,14 @@ function unitText(i: SettingItem) {
 }
 
 function fmtValue(v: unknown, key: string): string {
-  if (v === null || v === undefined) return '默认值'
+  if (v === null || v === undefined) return tr('默认值')
   const i = byKey.value[key]
-  if (typeof v === 'boolean') return v ? '开' : '关'
+  if (typeof v === 'boolean') return v ? tr('开') : tr('关')
   if (typeof v === 'number') {
     const u = i ? unitText(i) : ''
     return v.toLocaleString('en-US') + (u === '%' ? '%' : u ? ` ${u}` : '')
   }
-  if (v === '') return '（空）'
+  if (v === '') return tr('（空）')
   return String(v)
 }
 
@@ -90,10 +91,10 @@ function toValue(i: SettingItem, d: string | boolean | null): { ok: true; v: unk
   const s = String(d).trim()
   if (k.type === 'integer' || k.type === 'percent') {
     const n = Number(s.replace(/[,，\s]/g, ''))
-    if (!s || !Number.isInteger(n)) return { ok: false, msg: '请输入整数' }
+    if (!s || !Number.isInteger(n)) return { ok: false, msg: tr('请输入整数') }
     return { ok: true, v: n }
   }
-  if (k.type === 'secret' && s === '') return { ok: false, msg: '留空表示不修改，若要清除请点“恢复默认”' }
+  if (k.type === 'secret' && s === '') return { ok: false, msg: tr('留空表示不修改，若要清除请点“恢复默认”') }
   return { ok: true, v: s }
 }
 
@@ -104,7 +105,7 @@ async function load() {
     cats.value = await get<SettingCategory[]>('/admin/settings')
     audit.value = await get<SettingAuditEntry[]>('/admin/settings/audit?limit=30')
   } catch (e) {
-    loadError.value = e instanceof HttpError ? e.message : '加载失败'
+    loadError.value = e instanceof HttpError ? e.message : tr('加载失败')
   } finally {
     loading.value = false
   }
@@ -122,12 +123,12 @@ async function save() {
   try {
     await put('/admin/settings', { changes })
     for (const k of Object.keys(draft)) delete draft[k]
-    toast(`已保存 ${changes.length} 项，立即生效`)
+    toast(tr('已保存 {0} 项，立即生效', changes.length))
     await load()
   } catch (e) {
     if (e instanceof HttpError && e.body.details?.length) {
       for (const d of e.body.details) errors[d.field] = d.message
-    } else toast(e instanceof HttpError ? e.message : '保存失败')
+    } else toast(e instanceof HttpError ? e.message : tr('保存失败'))
   } finally {
     saving.value = false
   }
@@ -141,10 +142,10 @@ function discard() {
 async function rollback(a: SettingAuditEntry) {
   try {
     await post(`/admin/settings/audit/${a.id}/rollback`)
-    toast(`已把“${byKey.value[a.key]?.label.zh_hans ?? a.key}”回滚到 ${fmtValue(a.old_value, a.key)}`)
+    toast(tr('已把“{0}”回滚到 {1}', byKey.value[a.key]?.label.zh_hans ?? a.key, fmtValue(a.old_value, a.key)))
     await load()
   } catch (e) {
-    toast(e instanceof HttpError ? e.message : '回滚失败')
+    toast(e instanceof HttpError ? e.message : tr('回滚失败'))
   }
 }
 
@@ -165,10 +166,10 @@ async function importFile(ev: Event) {
   try {
     const body = JSON.parse(await f.text())
     const r = await put<{ changed: number }>('/admin/settings/import', body)
-    toast(`导入完成，更新了 ${r.changed} 项`)
+    toast(tr('导入完成，更新了 {0} 项', r.changed))
     await load()
   } catch (e) {
-    toast(e instanceof HttpError ? e.message : '文件格式不对，请选择从这里导出的 JSON')
+    toast(e instanceof HttpError ? e.message : tr('文件格式不对，请选择从这里导出的 JSON'))
   } finally {
     if (fileInput.value) fileInput.value.value = ''
   }
@@ -186,26 +187,26 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">设置中心</div><div class="s">所有业务配置在这里改，保存后立即生效</div></div>
-      <button class="round sm" title="导出配置" aria-label="导出配置" @click="exportAll"><Icon name="download" /></button>
-      <button class="round sm" title="导入配置" aria-label="导入配置" @click="fileInput?.click()"><Icon name="upload" /></button>
+      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <div class="t"><div class="n">{{ tr('设置中心') }}</div><div class="s">{{ tr('所有业务配置在这里改，保存后立即生效') }}</div></div>
+      <button class="round sm" :title="tr('导出配置')" :aria-label="tr('导出配置')" @click="exportAll"><Icon name="download" /></button>
+      <button class="round sm" :title="tr('导入配置')" :aria-label="tr('导入配置')" @click="fileInput?.click()"><Icon name="upload" /></button>
       <input ref="fileInput" type="file" accept="application/json,.json" hidden @change="importFile">
     </div>
     <div class="pbody"><div class="in">
-      <div class="sbox"><Icon name="search" :size="18" /><input v-model="query" placeholder="搜索配置项" aria-label="搜索配置项"></div>
+      <div class="sbox"><Icon name="search" :size="18" /><input v-model="query" :placeholder="tr('搜索配置项')" :aria-label="tr('搜索配置项')"></div>
       <div v-if="!query" class="seg" role="tablist">
         <button v-for="c in cats" :key="c.key" role="tab" :aria-selected="active === c.key" :class="{ on: active === c.key }" @click="active = c.key">
           {{ c.label.zh_hans }}<span v-if="c.items.some((i) => i.key in draft)" class="dot" />
         </button>
       </div>
-      <p v-if="loading" class="empty">加载中…</p>
-      <p v-else-if="loadError" class="empty">{{ loadError }} <button class="btn sec" @click="load">重试</button></p>
+      <p v-if="loading" class="empty">{{ tr('加载中…') }}</p>
+      <p v-else-if="loadError" class="empty">{{ loadError }} <button class="btn sec" @click="load">{{ tr('重试') }}</button></p>
       <template v-else>
         <div v-if="shown.length" class="group">
           <div v-for="i in shown" :key="i.key" class="item">
             <div class="l">
-              <div class="k">{{ i.label.zh_hans }} <span v-if="!i.is_default && !(i.key in draft)" class="tag">已修改</span></div>
+              <div class="k">{{ i.label.zh_hans }} <span v-if="!i.is_default && !(i.key in draft)" class="tag">{{ tr('已修改') }}</span></div>
               <div class="d">{{ i.help.zh_hans }}</div>
               <div class="d mono">{{ i.key }}<template v-if="i.updated_by"> · {{ i.updated_by }} {{ fmtTime(i.updated_at) }}</template></div>
               <div v-if="errors[i.key]" class="err">{{ errors[i.key] }}</div>
@@ -216,35 +217,35 @@ onMounted(load)
                 <input
                   :type="kindOf(i).type === 'secret' ? 'password' : 'text'"
                   :inputmode="kindOf(i).type === 'integer' || kindOf(i).type === 'percent' ? 'numeric' : 'text'"
-                  :placeholder="kindOf(i).type === 'secret' ? (i.value === MASK ? '已设置，留空不修改' : '未设置') : ''"
+                  :placeholder="kindOf(i).type === 'secret' ? (i.value === MASK ? tr('已设置，留空不修改') : tr('未设置')) : ''"
                   :value="display(i)" :aria-label="i.label.zh_hans" autocomplete="off"
                   @input="edit(i, ($event.target as HTMLInputElement).value)"
                 >
                 <span v-if="unitText(i)" class="unit">{{ unitText(i) }}</span>
               </label>
-              <button v-if="!i.is_default || i.key in draft" class="reset" title="恢复默认" :aria-label="`${i.label.zh_hans}恢复默认`" @click="onReset(i)"><Icon name="undo" :size="18" /></button>
+              <button v-if="!i.is_default || i.key in draft" class="reset" :title="tr('恢复默认')" :aria-label="tr('{0}恢复默认', i.label.zh_hans)" @click="onReset(i)"><Icon name="undo" :size="18" /></button>
             </div>
           </div>
         </div>
-        <p v-else class="empty">{{ query ? '没有匹配的配置项' : '这一类暂时没有配置项，会随后续功能加入' }}</p>
+        <p v-else class="empty">{{ query ? tr('没有匹配的配置项') : tr('这一类暂时没有配置项，会随后续功能加入') }}</p>
         <template v-if="auditShown.length">
-          <div class="gtitle">最近变更</div>
+          <div class="gtitle">{{ tr('最近变更') }}</div>
           <div class="group">
             <div v-for="a in auditShown" :key="a.id" class="item small">
               <div class="l">
-                <div>{{ byKey[a.key]?.label.zh_hans ?? a.key }}：{{ fmtValue(a.old_value, a.key) }} → {{ fmtValue(a.new_value, a.key) }} <span v-if="a.rollback_of" class="tag">回滚</span></div>
+                <div>{{ byKey[a.key]?.label.zh_hans ?? a.key }}：{{ fmtValue(a.old_value, a.key) }} → {{ fmtValue(a.new_value, a.key) }} <span v-if="a.rollback_of" class="tag">{{ tr('回滚') }}</span></div>
                 <div class="d">{{ a.actor }} · {{ fmtTime(a.created_at) }}</div>
               </div>
-              <button v-if="!byKey[a.key]?.sensitive" class="link" @click="rollback(a)">回滚</button>
+              <button v-if="!byKey[a.key]?.sensitive" class="link" @click="rollback(a)">{{ tr('回滚') }}</button>
             </div>
           </div>
         </template>
       </template>
     </div></div>
     <div v-if="dirtyKeys.length" class="savebar">
-      <span>{{ dirtyKeys.length }} 项未保存</span>
-      <button class="btn ghost" @click="discard">撤销</button>
-      <button class="btn pri" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
+      <span>{{ dirtyKeys.length }} {{ tr('项未保存') }}</span>
+      <button class="btn ghost" @click="discard">{{ tr('撤销') }}</button>
+      <button class="btn pri" :disabled="saving" @click="save">{{ saving ? tr('保存中…') : tr('保存') }}</button>
     </div>
   </div>
 </template>

@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue'
 import { del, get, post, put } from '../api'
 import { errText, loadConvs, relTime, statusText, triggerText } from '../store'
 import { toast } from '../session'
-import { t } from '../i18n'
+import { t, tr } from '../i18n'
 import type { Task } from '../api/types/Task'
 import type { Skill } from '../api/types/Skill'
 import type { Run } from '../api/types/Run'
@@ -33,10 +33,10 @@ const f = reactive({
   enabled: true, use_web: false, notify_url: '', notify_hint: null as string | null,
 })
 const kinds: { id: Kind; label: string }[] = [
-  { id: 'daily', label: '每天' }, { id: 'weekdays', label: '工作日' }, { id: 'weekly', label: '每周' },
-  { id: 'interval', label: '每隔' }, { id: 'once', label: '只一次' },
+  { id: 'daily', label: tr('每天') }, { id: 'weekdays', label: tr('工作日') }, { id: 'weekly', label: tr('每周') },
+  { id: 'interval', label: tr('每隔') }, { id: 'once', label: tr('只一次') },
 ]
-const W = ['一', '二', '三', '四', '五', '六', '日']
+const W = [tr('一'), tr('二'), tr('三'), tr('四'), tr('五'), tr('六'), tr('日')]
 
 function fill(x: Task) {
   task.value = x
@@ -91,10 +91,10 @@ async function save() {
     const x = isNew.value ? await post<Task>('/tasks', body) : await put<Task>(`/tasks/${task.value!.id}`, body)
     fill(x)
     loadConvs()
-    toast(isNew.value ? '已创建' : '已保存')
+    toast(isNew.value ? tr('已创建') : tr('已保存'))
     if (isNew.value) router.replace({ name: 'task', params: { id: x.id } })
   } catch (e) {
-    err.value = errText(e, '保存失败')
+    err.value = errText(e, tr('保存失败'))
   } finally {
     busy.value = false
   }
@@ -105,7 +105,7 @@ async function clearNotify() {
   const body = { ...(await get<Task>(`/tasks/${task.value.id}`)) }
   try {
     fill(await put<Task>(`/tasks/${task.value.id}`, { title: body.title, prompt: body.prompt, skill_id: body.skill_id, schedule: body.schedule, timezone: body.timezone, enabled: body.enabled, use_web: body.use_web, notify_url: '' }))
-    toast('已移除推送地址')
+    toast(tr('已移除推送地址'))
   } catch (e) {
     toast(errText(e))
   }
@@ -116,11 +116,11 @@ async function runNow() {
   if (!task.value) return
   try {
     await post(`/tasks/${task.value.id}/run`, { model_id: runModel.value ? Number(runModel.value) : null })
-    toast('已开始运行，结果会发到任务会话')
+    toast(tr('已开始运行，结果会发到任务会话'))
     setTimeout(loadRuns, 1500)
     setTimeout(loadRuns, 6000)
   } catch (e) {
-    toast(errText(e, '运行失败'))
+    toast(errText(e, tr('运行失败')))
   }
 }
 
@@ -132,7 +132,7 @@ async function remove() {
   }
   await del(`/tasks/${task.value!.id}`)
   loadConvs()
-  toast('已删除')
+  toast(tr('已删除'))
   router.replace({ name: 'tasks' })
 }
 
@@ -148,114 +148,114 @@ async function doShare() {
     await post('/shares', { task_id: task.value!.id, ...share })
     shareOpen.value = false
     fill(await get<Task>(`/tasks/${task.value!.id}`))
-    toast('已分享到发现')
+    toast(tr('已分享到发现'))
   } catch (e) {
-    toast(errText(e, '分享失败'))
+    toast(errText(e, tr('分享失败')))
   }
 }
 async function unshare() {
   if (!task.value?.share_id) return
   await del(`/shares/${task.value.share_id}`)
   fill(await get<Task>(`/tasks/${task.value.id}`))
-  toast('已停止分享，订阅者会收到说明')
+  toast(tr('已停止分享，订阅者会收到说明'))
 }
 
 function toggleDay(d: number) {
   f.days = f.days.includes(d) ? f.days.filter((x) => x !== d) : [...f.days, d].sort()
 }
-onMounted(() => load().catch((e) => toast(errText(e, '加载失败'))))
+onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
 </script>
 
 <template>
   <div class="page">
     <div class="chead">
       <RouterLink :to="{ name: 'tasks' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">{{ isNew ? '新建定时任务' : f.title }}</div><div class="s">{{ task ? task.schedule_text : '定好时间和要做的事' }}</div></div>
-      <RouterLink v-if="task" :to="{ name: 'chat', params: { id: task.conversation_id } }" class="btn sec">打开会话</RouterLink>
+      <div class="t"><div class="n">{{ isNew ? tr('新建定时任务') : f.title }}</div><div class="s">{{ task ? task.schedule_text : tr('定好时间和要做的事') }}</div></div>
+      <RouterLink v-if="task" :to="{ name: 'chat', params: { id: task.conversation_id } }" class="btn sec">{{ tr('打开会话') }}</RouterLink>
     </div>
     <div class="pbody"><div class="in">
       <form class="group form" @submit.prevent="save">
-        <label>名称<input v-model="f.title" class="field" maxlength="40" placeholder="如 每日早报"></label>
-        <label>每次要做什么<textarea v-model="f.prompt" class="field" rows="4" placeholder="写清楚要整理什么、发给谁看、格式要求" /></label>
-        <label>使用技能
+        <label>{{ tr('名称') }}<input v-model="f.title" class="field" maxlength="40" :placeholder="tr('如 每日早报')"></label>
+        <label>{{ tr('每次要做什么') }}<textarea v-model="f.prompt" class="field" rows="4" :placeholder="tr('写清楚要整理什么、发给谁看、格式要求')" /></label>
+        <label>{{ tr('使用技能') }}
           <select v-model="f.skill_id" class="field">
-            <option value="">不使用</option>
-            <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}（{{ s.class }} 类）</option>
+            <option value="">{{ tr('不使用') }}</option>
+            <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}（{{ s.class }} {{ tr('类）') }}</option>
           </select>
         </label>
-        <div class="lbl">什么时候运行
+        <div class="lbl">{{ tr('什么时候运行') }}
           <div class="seg"><button v-for="k in kinds" :key="k.id" type="button" :class="{ on: f.kind === k.id }" @click="f.kind = k.id">{{ k.label }}</button></div>
         </div>
         <div v-if="f.kind === 'weekly'" class="row days">
           <button v-for="(w, i) in W" :key="w" type="button" class="day" :class="{ on: f.days.includes(i + 1) }" @click="toggleDay(i + 1)">{{ w }}</button>
         </div>
         <div class="row">
-          <label v-if="['daily', 'weekdays', 'weekly'].includes(f.kind)" class="grow">时间<input v-model="f.time" type="time" class="field"></label>
-          <label v-if="f.kind === 'interval'" class="grow">间隔（分钟）<input v-model="f.minutes" type="number" min="1" class="field"></label>
-          <label v-if="f.kind === 'once'" class="grow">日期时间<input v-model="f.at" type="datetime-local" class="field"></label>
-          <label class="grow">时区<input v-model="f.timezone" class="field" placeholder="Asia/Taipei"></label>
+          <label v-if="['daily', 'weekdays', 'weekly'].includes(f.kind)" class="grow">{{ tr('时间') }}<input v-model="f.time" type="time" class="field"></label>
+          <label v-if="f.kind === 'interval'" class="grow">{{ tr('间隔（分钟）') }}<input v-model="f.minutes" type="number" min="1" class="field"></label>
+          <label v-if="f.kind === 'once'" class="grow">{{ tr('日期时间') }}<input v-model="f.at" type="datetime-local" class="field"></label>
+          <label class="grow">{{ tr('时区') }}<input v-model="f.timezone" class="field" placeholder="Asia/Taipei"></label>
         </div>
-        <label class="check"><input v-model="f.use_web" type="checkbox">允许联网查资料（按设置中心的白名单，内网地址一律禁止）</label>
-        <label>完成后推送到（可选）
-          <input v-model="f.notify_url" class="field" :placeholder="f.notify_hint ? `已设置 ${f.notify_hint}，留空不变` : '飞书 / 企业微信 / 钉钉机器人地址'">
-          <span v-if="f.notify_hint" class="hintline">已设置 {{ f.notify_hint }} · <a href="#" @click.prevent="clearNotify">移除</a></span>
+        <label class="check"><input v-model="f.use_web" type="checkbox">{{ tr('允许联网查资料（按设置中心的白名单，内网地址一律禁止）') }}</label>
+        <label>{{ tr('完成后推送到（可选）') }}
+          <input v-model="f.notify_url" class="field" :placeholder="f.notify_hint ? tr('已设置 {0}，留空不变', f.notify_hint) : tr('飞书 / 企业微信 / 钉钉机器人地址')">
+          <span v-if="f.notify_hint" class="hintline">{{ tr('已设置') }} {{ f.notify_hint }} · <a href="#" @click.prevent="clearNotify">{{ tr('移除') }}</a></span>
         </label>
-        <label class="check"><input v-model="f.enabled" type="checkbox">启用</label>
+        <label class="check"><input v-model="f.enabled" type="checkbox">{{ tr('启用') }}</label>
         <p v-if="err" class="err">{{ err }}</p>
         <div class="acts">
-          <button v-if="task" type="button" class="btn danger" @click="remove">{{ confirmDel ? '再点一次确认删除' : t('delete') }}</button>
+          <button v-if="task" type="button" class="btn danger" @click="remove">{{ confirmDel ? tr('再点一次确认删除') : t('delete') }}</button>
           <span class="sp" />
-          <button class="btn pri" :disabled="busy">{{ isNew ? '创建' : t('save') }}</button>
+          <button class="btn pri" :disabled="busy">{{ isNew ? tr('创建') : t('save') }}</button>
         </div>
       </form>
 
       <template v-if="task">
-        <div class="gtitle">运行</div>
+        <div class="gtitle">{{ tr('运行') }}</div>
         <div class="group form">
           <div class="row">
-            <select v-model="runModel" class="field grow" aria-label="模型">
-              <option value="">默认模型</option>
+            <select v-model="runModel" class="field grow" :aria-label="tr('模型')">
+              <option value="">{{ tr('默认模型') }}</option>
               <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
             </select>
-            <button class="btn pri" @click="runNow"><Icon name="play" :size="16" />立即运行</button>
+            <button class="btn pri" @click="runNow"><Icon name="play" :size="16" />{{ tr('立即运行') }}</button>
           </div>
-          <p class="hintline">选择其他模型就是“换模型重跑”，每次结果都保存在结果库里，可以对比。</p>
+          <p class="hintline">{{ tr('选择其他模型就是“换模型重跑”，每次结果都保存在结果库里，可以对比。') }}</p>
         </div>
 
-        <div class="gtitle">分享到发现</div>
+        <div class="gtitle">{{ tr('分享到发现') }}</div>
         <div class="group form">
           <template v-if="task.share_id">
-            <p>这个任务已经分享。订阅的人会在每次运行后收到同一份结果，不重复消耗算力。</p>
-            <div class="acts"><RouterLink :to="{ name: 'discover' }" class="btn sec">去发现页查看</RouterLink><button class="btn danger" @click="unshare">停止分享</button></div>
+            <p>{{ tr('这个任务已经分享。订阅的人会在每次运行后收到同一份结果，不重复消耗算力。') }}</p>
+            <div class="acts"><RouterLink :to="{ name: 'discover' }" class="btn sec">{{ tr('去发现页查看') }}</RouterLink><button class="btn danger" @click="unshare">{{ tr('停止分享') }}</button></div>
           </template>
           <template v-else>
-            <p class="muted">分享后别人可以订阅，每次运行一次、结果发给所有订阅者。默认由订阅者平摊费用，管理员可以按能力调整。共享运行不会使用你保存的私人凭证。</p>
-            <div class="acts"><button class="btn sec" @click="openShare"><Icon name="share" :size="16" />分享</button></div>
+            <p class="muted">{{ tr('分享后别人可以订阅，每次运行一次、结果发给所有订阅者。默认由订阅者平摊费用，管理员可以按能力调整。共享运行不会使用你保存的私人凭证。') }}</p>
+            <div class="acts"><button class="btn sec" @click="openShare"><Icon name="share" :size="16" />{{ tr('分享') }}</button></div>
           </template>
         </div>
 
-        <div class="gtitle">最近运行 <RouterLink :to="{ name: 'results', query: { task: task.id } }">全部</RouterLink></div>
+        <div class="gtitle">{{ tr('最近运行') }} <RouterLink :to="{ name: 'results', query: { task: task.id } }">{{ tr('全部') }}</RouterLink></div>
         <div class="group">
           <div v-for="r in runs" :key="r.id" class="item">
             <div class="l">
               <div class="k">{{ triggerText[r.trigger] ?? r.trigger }} · {{ r.model ?? '—' }}</div>
-              <div class="d">{{ relTime(r.started_at) }}<template v-if="r.cost != null"> · {{ r.cost }} token</template><template v-if="r.recipients > 1"> · 发给 {{ r.recipients }} 人</template><template v-if="r.error"> · {{ r.error }}</template></div>
+              <div class="d">{{ relTime(r.started_at) }}<template v-if="r.cost != null"> · {{ r.cost }} token</template><template v-if="r.recipients > 1"> {{ tr('· 发给') }} {{ r.recipients }} {{ tr('人') }}</template><template v-if="r.error"> · {{ r.error }}</template></div>
             </div>
             <span class="status" :class="r.status">{{ statusText[r.status] ?? r.status }}</span>
           </div>
-          <p v-if="!runs.length" class="empty">还没有运行过</p>
+          <p v-if="!runs.length" class="empty">{{ tr('还没有运行过') }}</p>
         </div>
       </template>
     </div></div>
 
     <div v-if="shareOpen" class="dialog-scrim" @click.self="shareOpen = false">
       <form class="dialog" @submit.prevent="doShare">
-        <h3>分享到发现</h3>
+        <h3>{{ tr('分享到发现') }}</h3>
         <div class="form">
-          <label>标题<input v-model="share.title" class="field" maxlength="40"></label>
-          <label>简介<textarea v-model="share.description" class="field" rows="3" maxlength="300" placeholder="一两句话说明能得到什么" /></label>
-          <label>分类<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select></label>
-          <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">分享</button></div>
+          <label>{{ tr('标题') }}<input v-model="share.title" class="field" maxlength="40"></label>
+          <label>{{ tr('简介') }}<textarea v-model="share.description" class="field" rows="3" maxlength="300" :placeholder="tr('一两句话说明能得到什么')" /></label>
+          <label>{{ tr('分类') }}<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select></label>
+          <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">{{ tr('分享') }}</button></div>
         </div>
       </form>
     </div>

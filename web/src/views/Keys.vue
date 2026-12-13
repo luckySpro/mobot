@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tr } from '../i18n'
 import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { del, get, post, put, HttpError } from '../api'
@@ -11,11 +12,11 @@ import type { ModelEntry } from '../api/types/ModelEntry'
 
 const isAdmin = computed(() => session.user?.role === 'admin')
 const defaults: Record<ProviderKind, string> = { openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com' }
-const kindName: Record<ProviderKind, string> = { openai: 'OpenAI 兼容', anthropic: 'Anthropic' }
+const kindName: Record<ProviderKind, string> = { openai: tr('OpenAI 兼容'), anthropic: 'Anthropic' }
 
 function msg(e: unknown) {
   if (e instanceof HttpError) return e.body.details?.map((d) => d.message).join('；') || e.message
-  return '操作失败'
+  return tr('操作失败')
 }
 function probeText(r: ProbeResult) {
   return `${r.ok ? '✓' : '✗'} ${r.message}（${r.latency_ms} ms）`
@@ -44,7 +45,7 @@ async function saveOwn() {
     own.value = await put<OwnKey>('/me/key', { ...ownForm, api_key: ownForm.api_key.trim() || null })
     ownForm.api_key = ''
     ownOpen.value = false
-    toast('已保存，之后的对话会用你自己的 Key')
+    toast(tr('已保存，之后的对话会用你自己的 Key'))
   } catch (e) {
     ownErr.value = msg(e)
   } finally {
@@ -52,7 +53,7 @@ async function saveOwn() {
   }
 }
 async function probeOwn() {
-  ownProbe.value = '正在测试…'
+  ownProbe.value = tr('正在测试…')
   try {
     ownProbe.value = probeText(await post<ProbeResult>('/me/key/probe'))
   } catch (e) {
@@ -63,7 +64,7 @@ async function removeOwn() {
   await del('/me/key')
   own.value = null
   ownForm.api_key = ''
-  toast('已删除，之后的对话改用平台额度')
+  toast(tr('已删除，之后的对话改用平台额度'))
 }
 
 // ---------- 平台厂商与模型（管理员） ----------
@@ -92,7 +93,7 @@ async function saveProvider() {
     if (pForm.id) await put(`/admin/providers/${pForm.id}`, body)
     else await post('/admin/providers', body)
     pOpen.value = false
-    toast('厂商已保存')
+    toast(tr('厂商已保存'))
     await loadProviders()
   } catch (e) {
     pErr.value = msg(e)
@@ -100,7 +101,7 @@ async function saveProvider() {
 }
 async function removeProvider(p: Provider) {
   await del(`/admin/providers/${p.id}`)
-  toast(`已删除 ${p.name}`)
+  toast(tr('已删除 {0}', p.name))
   await loadProviders()
 }
 function editModel(p: Provider, m?: ModelEntry) {
@@ -116,7 +117,7 @@ async function saveModel() {
     if (mForm.id) await put(`/admin/models/${mForm.id}`, body)
     else await post('/admin/models', body)
     mOpen.value = null
-    toast('模型已保存')
+    toast(tr('模型已保存'))
     await loadProviders()
   } catch (e) {
     mErr.value = msg(e)
@@ -127,7 +128,7 @@ async function removeModel(m: ModelEntry) {
   await loadProviders()
 }
 async function probeModel(m: ModelEntry) {
-  probes[m.id] = '正在测试…'
+  probes[m.id] = tr('正在测试…')
   try {
     probes[m.id] = probeText(await post<ProbeResult>(`/admin/models/${m.id}/probe`))
   } catch (e) {
@@ -148,103 +149,103 @@ onMounted(() => {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">模型与密钥</div><div class="s">{{ isAdmin ? '平台模型由你维护；也可以填写自己的 Key' : '可以填写自己的 Key，不占用平台额度' }}</div></div>
+      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <div class="t"><div class="n">{{ tr('模型与密钥') }}</div><div class="s">{{ isAdmin ? tr('平台模型由你维护；也可以填写自己的 Key') : tr('可以填写自己的 Key，不占用平台额度') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
       <!-- 自有 Key -->
-      <div class="gtitle">我的 Key</div>
+      <div class="gtitle">{{ tr('我的 Key') }}</div>
       <div class="group">
         <div v-if="own && !ownOpen" class="item">
           <Icon name="key" />
           <div class="l">
-            <div class="k">{{ kindName[own.kind] }} · {{ own.model }} <span class="tag" :class="{ off: !own.enabled }">{{ own.enabled ? '使用中' : '已停用' }}</span></div>
-            <div class="d">{{ own.base_url }} · Key 末四位 {{ own.key_hint }}</div>
+            <div class="k">{{ kindName[own.kind] }} · {{ own.model }} <span class="tag" :class="{ off: !own.enabled }">{{ own.enabled ? tr('使用中') : tr('已停用') }}</span></div>
+            <div class="d">{{ own.base_url }} {{ tr('· Key 末四位') }} {{ own.key_hint }}</div>
             <div v-if="ownProbe" class="d probe">{{ ownProbe }}</div>
           </div>
         </div>
         <div v-if="own && !ownOpen" class="acts pad">
-          <button class="btn sec" @click="probeOwn">测试连接</button>
-          <button class="btn sec" @click="ownOpen = true">修改</button>
+          <button class="btn sec" @click="probeOwn">{{ tr('测试连接') }}</button>
+          <button class="btn sec" @click="ownOpen = true">{{ tr('修改') }}</button>
           <span class="sp" />
-          <button class="btn danger" @click="removeOwn">删除</button>
+          <button class="btn danger" @click="removeOwn">{{ tr('删除') }}</button>
         </div>
         <div v-if="!own && !ownOpen" class="item">
-          <div class="l"><div class="k">还没有填写</div><div class="d">填写后，对话会走你自己的 Key，只记录用量，默认不扣平台额度。</div></div>
-          <button class="btn pri" @click="ownOpen = true">填写</button>
+          <div class="l"><div class="k">{{ tr('还没有填写') }}</div><div class="d">{{ tr('填写后，对话会走你自己的 Key，只记录用量，默认不扣平台额度。') }}</div></div>
+          <button class="btn pri" @click="ownOpen = true">{{ tr('填写') }}</button>
         </div>
         <form v-if="ownOpen" class="pad form" @submit.prevent="saveOwn">
           <div class="seg2"><button v-for="k in (['openai', 'anthropic'] as ProviderKind[])" :key="k" type="button" :class="{ on: ownForm.kind === k }" @click="ownKind(k)">{{ kindName[k] }}</button></div>
-          <label>接口地址<input v-model="ownForm.base_url" class="field" placeholder="https://…" autocomplete="off"></label>
-          <label>模型名<input v-model="ownForm.model" class="field" :placeholder="ownForm.kind === 'openai' ? '如 gpt-4.1-mini、deepseek-chat' : '如 claude-sonnet-4-5'" autocomplete="off" autocapitalize="off"></label>
-          <label>API Key<input v-model="ownForm.api_key" class="field" type="password" :placeholder="own ? '留空沿用已保存的 Key' : 'sk-…'" autocomplete="off"></label>
-          <label class="chk"><input v-model="ownForm.enabled" type="checkbox"> 对话时使用这个 Key</label>
+          <label>{{ tr('接口地址') }}<input v-model="ownForm.base_url" class="field" placeholder="https://…" autocomplete="off"></label>
+          <label>{{ tr('模型名') }}<input v-model="ownForm.model" class="field" :placeholder="ownForm.kind === 'openai' ? tr('如 gpt-4.1-mini、deepseek-chat') : tr('如 claude-sonnet-4-5')" autocomplete="off" autocapitalize="off"></label>
+          <label>API Key<input v-model="ownForm.api_key" class="field" type="password" :placeholder="own ? tr('留空沿用已保存的 Key') : 'sk-…'" autocomplete="off"></label>
+          <label class="chk"><input v-model="ownForm.enabled" type="checkbox"> {{ tr('对话时使用这个 Key') }}</label>
           <p v-if="ownErr" class="err">{{ ownErr }}</p>
-          <div class="acts"><button type="button" class="btn sec" @click="ownOpen = false">取消</button><button class="btn pri" :disabled="ownBusy">保存</button></div>
-          <p class="muted tip">OpenAI 兼容包括 DeepSeek、通义千问、Kimi、OpenRouter 等。Key 加密保存，只有调用模型时才解密。</p>
+          <div class="acts"><button type="button" class="btn sec" @click="ownOpen = false">{{ tr('取消') }}</button><button class="btn pri" :disabled="ownBusy">{{ tr('保存') }}</button></div>
+          <p class="muted tip">{{ tr('OpenAI 兼容包括 DeepSeek、通义千问、Kimi、OpenRouter 等。Key 加密保存，只有调用模型时才解密。') }}</p>
         </form>
       </div>
 
       <!-- 平台模型（管理员） -->
       <template v-if="isAdmin">
-        <div class="gtitle row"><span>平台模型</span><button class="link" @click="editProvider()">＋ 添加厂商</button></div>
+        <div class="gtitle row"><span>{{ tr('平台模型') }}</span><button class="link" @click="editProvider()">{{ tr('＋ 添加厂商') }}</button></div>
         <form v-if="pOpen" class="group pad form" @submit.prevent="saveProvider">
           <div class="seg2"><button v-for="k in (['openai', 'anthropic'] as ProviderKind[])" :key="k" type="button" :class="{ on: pForm.kind === k }" @click="pKind(k)">{{ kindName[k] }}</button></div>
-          <label>名称<input v-model="pForm.name" class="field" placeholder="如 OpenAI、DeepSeek"></label>
-          <label>接口地址<input v-model="pForm.base_url" class="field" autocomplete="off"></label>
-          <label>API Key<input v-model="pForm.api_key" class="field" type="password" :placeholder="pForm.id ? '留空不修改' : 'sk-…'" autocomplete="off"></label>
-          <label class="chk"><input v-model="pForm.enabled" type="checkbox"> 启用</label>
+          <label>{{ tr('名称') }}<input v-model="pForm.name" class="field" :placeholder="tr('如 OpenAI、DeepSeek')"></label>
+          <label>{{ tr('接口地址') }}<input v-model="pForm.base_url" class="field" autocomplete="off"></label>
+          <label>API Key<input v-model="pForm.api_key" class="field" type="password" :placeholder="pForm.id ? tr('留空不修改') : 'sk-…'" autocomplete="off"></label>
+          <label class="chk"><input v-model="pForm.enabled" type="checkbox"> {{ tr('启用') }}</label>
           <p v-if="pErr" class="err">{{ pErr }}</p>
-          <div class="acts"><button type="button" class="btn sec" @click="pOpen = false">取消</button><button class="btn pri">保存</button></div>
+          <div class="acts"><button type="button" class="btn sec" @click="pOpen = false">{{ tr('取消') }}</button><button class="btn pri">{{ tr('保存') }}</button></div>
         </form>
-        <p v-if="!providers.length && !pOpen" class="group empty">还没有配置平台模型。添加一个厂商和模型后，所有用户就能用平台额度对话了。</p>
+        <p v-if="!providers.length && !pOpen" class="group empty">{{ tr('还没有配置平台模型。添加一个厂商和模型后，所有用户就能用平台额度对话了。') }}</p>
         <div v-for="p in providers" :key="p.id" class="group">
           <div class="item">
             <div class="l">
-              <div class="k">{{ p.name }} <span class="tag">{{ kindName[p.kind] }}</span> <span v-if="!p.enabled" class="tag off">已停用</span> <span v-if="!p.has_key" class="tag off">未填 Key</span></div>
+              <div class="k">{{ p.name }} <span class="tag">{{ kindName[p.kind] }}</span> <span v-if="!p.enabled" class="tag off">{{ tr('已停用') }}</span> <span v-if="!p.has_key" class="tag off">{{ tr('未填 Key') }}</span></div>
               <div class="d">{{ p.base_url }}</div>
             </div>
-            <button class="btn sec" @click="editProvider(p)">编辑</button>
+            <button class="btn sec" @click="editProvider(p)">{{ tr('编辑') }}</button>
           </div>
           <template v-for="m in p.models" :key="m.id">
             <div class="item sub">
               <div class="l">
-                <div class="k">{{ m.label }} <span v-if="m.is_default" class="tag def">默认</span> <span v-if="!m.enabled" class="tag off">已停用</span></div>
-                <div class="d">{{ m.model }} · 倍率 ×{{ m.multiplier }}</div>
+                <div class="k">{{ m.label }} <span v-if="m.is_default" class="tag def">{{ tr('默认') }}</span> <span v-if="!m.enabled" class="tag off">{{ tr('已停用') }}</span></div>
+                <div class="d">{{ m.model }} {{ tr('· 倍率 ×') }}{{ m.multiplier }}</div>
                 <div v-if="probes[m.id]" class="d probe">{{ probes[m.id] }}</div>
               </div>
-              <button class="btn sec" @click="probeModel(m)">测试</button>
-              <button class="btn sec" @click="editModel(p, m)">编辑</button>
+              <button class="btn sec" @click="probeModel(m)">{{ tr('测试') }}</button>
+              <button class="btn sec" @click="editModel(p, m)">{{ tr('编辑') }}</button>
             </div>
             <form v-if="mOpen === m.id" class="pad form sub" @submit.prevent="saveModel">
               <div class="grid2">
-                <label>模型名<input v-model="mForm.model" class="field"></label>
-                <label>显示名<input v-model="mForm.label" class="field"></label>
-                <label>扣减倍率<input v-model="mForm.multiplier" class="field" inputmode="decimal"></label>
+                <label>{{ tr('模型名') }}<input v-model="mForm.model" class="field"></label>
+                <label>{{ tr('显示名') }}<input v-model="mForm.label" class="field"></label>
+                <label>{{ tr('扣减倍率') }}<input v-model="mForm.multiplier" class="field" inputmode="decimal"></label>
               </div>
-              <label class="chk"><input v-model="mForm.enabled" type="checkbox"> 启用</label>
-              <label class="chk"><input v-model="mForm.is_default" type="checkbox"> 设为默认模型</label>
+              <label class="chk"><input v-model="mForm.enabled" type="checkbox"> {{ tr('启用') }}</label>
+              <label class="chk"><input v-model="mForm.is_default" type="checkbox"> {{ tr('设为默认模型') }}</label>
               <p v-if="mErr" class="err">{{ mErr }}</p>
-              <div class="acts"><button type="button" class="btn danger" @click="removeModel(m)">删除</button><span class="sp" /><button type="button" class="btn sec" @click="mOpen = null">取消</button><button class="btn pri">保存</button></div>
+              <div class="acts"><button type="button" class="btn danger" @click="removeModel(m)">{{ tr('删除') }}</button><span class="sp" /><button type="button" class="btn sec" @click="mOpen = null">{{ tr('取消') }}</button><button class="btn pri">{{ tr('保存') }}</button></div>
             </form>
           </template>
           <form v-if="mOpen === -p.id" class="pad form sub" @submit.prevent="saveModel">
             <div class="grid2">
-              <label>模型名<input v-model="mForm.model" class="field" placeholder="厂商的模型 ID" autocapitalize="off"></label>
-              <label>显示名<input v-model="mForm.label" class="field" placeholder="可选"></label>
-              <label>扣减倍率<input v-model="mForm.multiplier" class="field" inputmode="decimal" placeholder="1"></label>
+              <label>{{ tr('模型名') }}<input v-model="mForm.model" class="field" :placeholder="tr('厂商的模型 ID')" autocapitalize="off"></label>
+              <label>{{ tr('显示名') }}<input v-model="mForm.label" class="field" :placeholder="tr('可选')"></label>
+              <label>{{ tr('扣减倍率') }}<input v-model="mForm.multiplier" class="field" inputmode="decimal" placeholder="1"></label>
             </div>
-            <label class="chk"><input v-model="mForm.is_default" type="checkbox"> 设为默认模型</label>
+            <label class="chk"><input v-model="mForm.is_default" type="checkbox"> {{ tr('设为默认模型') }}</label>
             <p v-if="mErr" class="err">{{ mErr }}</p>
-            <div class="acts"><button type="button" class="btn sec" @click="mOpen = null">取消</button><button class="btn pri">添加</button></div>
+            <div class="acts"><button type="button" class="btn sec" @click="mOpen = null">{{ tr('取消') }}</button><button class="btn pri">{{ tr('添加') }}</button></div>
           </form>
           <div class="acts pad foot">
-            <button class="link" @click="editModel(p)">＋ 添加模型</button>
+            <button class="link" @click="editModel(p)">{{ tr('＋ 添加模型') }}</button>
             <span class="sp" />
-            <button v-if="!p.models.length" class="link danger" @click="removeProvider(p)">删除厂商</button>
+            <button v-if="!p.models.length" class="link danger" @click="removeProvider(p)">{{ tr('删除厂商') }}</button>
           </div>
         </div>
-        <p class="muted tip">扣减倍率：一次调用扣减 =（输入 + 输出 token）× 倍率。贵的模型可以设大于 1。</p>
+        <p class="muted tip">{{ tr('扣减倍率：一次调用扣减 =（输入 + 输出 token）× 倍率。贵的模型可以设大于 1。') }}</p>
       </template>
     </div></div>
   </div>

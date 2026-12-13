@@ -7,7 +7,7 @@ import Drawer from '../components/Drawer.vue'
 import { session, toast } from '../session'
 import { loadConvs, loadUsage, newConversation, relTime, store } from '../store'
 import { HttpError } from '../api'
-import { payLabel, t } from '../i18n'
+import { payLabel, t, tr } from '../i18n'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +21,7 @@ async function create() {
     const c = await newConversation()
     router.push({ name: 'chat', params: { id: c.id } })
   } catch (e) {
-    toast(e instanceof HttpError ? e.message : '新建会话失败')
+    toast(e instanceof HttpError ? e.message : tr('新建会话失败'))
   }
 }
 
@@ -34,7 +34,7 @@ function openMo() {
 
 /** 列表预览去掉 Markdown 记号。 */
 function plain(s: string | null) {
-  return (s ?? '').replace(/```[\s\S]*?```/g, '[代码]').replace(/[*#`>]/g, '').replace(/^\s*[-\d.)]+\s+/gm, '').replace(/\s+/g, ' ').trim()
+  return (s ?? '').replace(/```[\s\S]*?```/g, tr('[代码]')).replace(/[*#`>]/g, '').replace(/^\s*[-\d.)]+\s+/gm, '').replace(/\s+/g, ' ').trim()
 }
 
 const q = ref('')
@@ -54,15 +54,15 @@ onMounted(() => {
   <div class="stage" :class="{ detail: detailOpen }">
     <section class="list">
       <div class="top">
-        <button class="round me" aria-label="打开菜单" @click="session.drawer = true">{{ initial }}</button>
+        <button class="round me" :aria-label="tr('打开菜单')" @click="session.drawer = true">{{ initial }}</button>
         <label class="search topsearch"><Icon name="search" :size="18" /><input v-model="q" :placeholder="t('search')" :aria-label="t('search')"></label>
         <div class="tools">
-          <button class="round grid" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
-          <button class="round" aria-label="新建会话" @click="create"><Icon name="plus" /></button>
+          <button class="round grid" :aria-label="tr('更多功能')" @click="session.drawer = true"><Icon name="grid" /></button>
+          <button class="round" :aria-label="tr('新建会话')" @click="create"><Icon name="plus" /></button>
         </div>
       </div>
       <div class="pins">
-        <button class="pin" @click="openMo"><Mascot name="mo" :size="84" />小墨</button>
+        <button class="pin" @click="openMo"><Mascot name="mo" :size="84" />{{ tr('小墨') }}</button>
       </div>
       <div class="convs">
         <RouterLink
@@ -78,19 +78,19 @@ onMounted(() => {
             <div class="last">
               <span v-if="c.kind === 'subscription'" class="pay">{{ payLabel(c.pay_mode) }}</span>
               <span v-else-if="c.kind === 'task' && c.schedule_text" class="tag">{{ c.schedule_text }}</span>
-              <span class="lt">{{ plain(c.last_message) || '还没有消息' }}</span>
+              <span class="lt">{{ plain(c.last_message) || tr('还没有消息') }}</span>
             </div>
           </div>
         </RouterLink>
-        <p v-if="q && !convs.length" class="none">没有找到“{{ q }}”</p>
+        <p v-if="q && !convs.length" class="none">{{ tr('没有找到“') }}{{ q }}”</p>
         <div v-if="store.convsLoaded && !store.convs.length" class="none">
-          <p>还没有会话</p>
-          <button class="btn pri" @click="create"><Icon name="plus" :size="18" />和小墨聊聊</button>
+          <p>{{ tr('还没有会话') }}</p>
+          <button class="btn pri" @click="create"><Icon name="plus" :size="18" />{{ tr('和小墨聊聊') }}</button>
         </div>
       </div>
       <div class="dock">
-        <button class="round" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
-        <label class="search"><Icon name="search" /><input v-model="q" placeholder="搜索会话和结果" aria-label="搜索会话和结果"></label>
+        <button class="round" :aria-label="tr('更多功能')" @click="session.drawer = true"><Icon name="grid" /></button>
+        <label class="search"><Icon name="search" /><input v-model="q" :placeholder="tr('搜索会话和结果')" :aria-label="tr('搜索会话和结果')"></label>
       </div>
     </section>
     <section class="detail-pane"><RouterView :key="route.fullPath" /></section>

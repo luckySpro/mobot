@@ -6,7 +6,8 @@ import { get, post } from '../api'
 import { errText, relTime, statusText, triggerText } from '../store'
 import { toast } from '../session'
 import { renderMarkdown } from '../md'
-import { payLabel, t } from '../i18n'
+import { diffLines } from '../diff'
+import { payLabel, t, tr } from '../i18n'
 import type { Run } from '../api/types/Run'
 import type { Task } from '../api/types/Task'
 import type { ModelOption } from '../api/types/ModelOption'
@@ -19,16 +20,21 @@ const filter = ref<string>(route.query.task ? String(route.query.task) : '')
 const open = ref<Set<number>>(new Set())
 const rerunFor = ref<number | null>(null)
 const rerunModel = ref('')
+const reviseFor = ref<number | null>(null)
+const reviseText = ref('')
+const reviseModel = ref('')
+const busy = ref(false)
+const pick = ref<number[]>([])
 
 async function load() {
   const q = filter.value ? `?task_id=${filter.value}&limit=200` : '?limit=200'
   runs.value = await get<Run[]>(`/runs${q}`)
 }
-watch(filter, () => load().catch(() => toast('加载失败')))
+watch(filter, () => load().catch(() => toast(tr('加载失败'))))
 onMounted(async () => {
   tasks.value = await get<Task[]>('/tasks').catch(() => [])
   models.value = await get<ModelOption[]>('/models').catch(() => [])
-  await load().catch(() => toast('加载失败'))
+  await load().catch(() => toast(tr('加载失败')))
 })
 const shown = computed(() => runs.value?.filter((r) => r.status !== 'running' || true) ?? [])
 
@@ -41,66 +47,136 @@ function toggle(id: number) {
 async function copy(r: Run) {
   try {
     await navigator.clipboard.writeText(r.content)
-    toast('已复制')
+    toast(tr('已复制'))
   } catch {
-    toast('复制失败')
+    toast(tr('复制失败'))
   }
 }
 async function rerun(r: Run) {
   try {
     await post(`/tasks/${r.task_id}/run`, { model_id: rerunModel.value ? Number(rerunModel.value) : null })
     rerunFor.value = null
-    toast('已开始重跑，完成后出现在列表顶部')
+    toast(tr('已开始重跑，完成后出现在列表顶部'))
     setTimeout(() => load(), 2000)
     setTimeout(() => load(), 8000)
   } catch (e) {
-    toast(errText(e, '重跑失败'))
+    toast(errText(e, tr('重跑失败')))
   }
 }
+async function revise(r: Run) {
+  if (!reviseText.value.trim()) return toast(tr('写一下要怎么改'))
+  busy.value = true
+  try {
+    await post(`/runs/${r.id}/revise`, {
+      instruction: reviseText.value,
+      model_id: reviseModel.value ? Number(reviseModel.value) : null,
+    })
+    reviseFor.value = null
+    reviseText.value = ''
+    toast(tr('已生成新版本，并设为当前版本'))
+    await load()
+  } catch (e) {
+    toast(errText(e, tr('修改失败')))
+  } finally {
+    busy.value = false
+  }
+}
+async function restore(r: Run) {
+  try {
+    await post(`/runs/${r.id}/restore`)
+    toast(tr('已回滚到版本 #{0}', r.id))
+    await load()
+  } catch (e) {
+    toast(errText(e, tr('回滚失败')))
+  }
+}
+function togglePick(r: Run) {
+  const p = pick.value.filter((id) => id !== r.id)
+  if (p.length === pick.value.length) {
+    const sameTask = p.filter((id) => runs.value?.find((x) => x.id === id)?.task_id === r.task_id)
+    pick.value = [...sameTask, r.id].slice(-2)
+  } else pick.value = p
+}
+const pair = computed(() => {
+  if (pick.value.length !== 2 || !runs.value) return null
+  const [a, b] = pick.value
+    .map((id) => runs.value!.find((x) => x.id === id)!)
+    .sort((x, y) => x.id - y.id)
+  return { a, b, lines: diffLines(a.content, b.content) }
+})
+const diffStat = computed(() => {
+  const l = pair.value?.lines ?? []
+  return { add: l.filter((x) => x.kind === 'add').length, del: l.filter((x) => x.kind === 'del').length }
+})
 </script>
 
 <template>
   <div class="page">
     <div class="chead">
       <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">{{ t('results') }}</div><div class="s">每次运行的结果都保留，可以换模型重跑后对比</div></div>
+      <div class="t"><div class="n">{{ t('results') }}</div><div class="s">{{ tr('每次运行的结果都保留，可以换模型重跑后对比') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
       <div class="row bar">
-        <select v-model="filter" class="field" aria-label="按任务筛选">
-          <option value="">全部任务</option>
+        <select v-model="filter" class="field" :aria-label="tr('按任务筛选')">
+          <option value="">{{ tr('全部任务') }}</option>
           <option v-for="x in tasks" :key="x.id" :value="String(x.id)">{{ x.title }}</option>
         </select>
-        <button class="round" aria-label="刷新" @click="load"><Icon name="refresh" :size="20" /></button>
+        <button class="round" :aria-label="tr('刷新')" @click="load"><Icon name="refresh" :size="20" /></button>
       </div>
-      <p v-if="!runs" class="empty">加载中…</p>
-      <p v-else-if="!shown.length" class="empty">还没有结果。去“定时任务”里建一个，或点“立即运行”。</p>
+      <p v-if="pick.length === 1" class="tip">{{ tr('再选一个同任务的版本，就能并排对比。') }}</p>
+      <section v-if="pair" class="cmp">
+        <header>
+          <div class="l"><div class="k">{{ tr('对比 #') }}{{ pair.a.id }} → #{{ pair.b.id }}</div>
+            <div class="d">{{ pair.a.model ?? '—' }} → {{ pair.b.model ?? '—' }} {{ tr('· 新增') }} {{ diffStat.add }} {{ tr('行 · 删除') }} {{ diffStat.del }} {{ tr('行') }}</div></div>
+          <button class="round sm" :aria-label="tr('关闭对比')" @click="pick = []"><Icon name="close" :size="18" /></button>
+        </header>
+        <div class="dl"><div v-for="(l, i) in pair.lines" :key="i" :class="l.kind"><span class="g">{{ l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' ' }}</span>{{ l.text || ' ' }}</div></div>
+      </section>
+      <p v-if="!runs" class="empty">{{ tr('加载中…') }}</p>
+      <p v-else-if="!shown.length" class="empty">{{ tr('还没有结果。去“定时任务”里建一个，或点“立即运行”。') }}</p>
       <article v-for="r in shown" :key="r.id" class="res" :data-pay="r.pay_mode ?? undefined" :class="{ shared: r.pay_mode }">
         <header>
           <div class="l">
             <div class="k">{{ r.task_title }} <span class="v">#{{ r.id }}</span></div>
             <div class="d">{{ triggerText[r.trigger] ?? r.trigger }} · {{ relTime(r.started_at) }} · {{ r.model ?? '—' }}
               <template v-if="r.cost != null"> · {{ r.cost }} token</template>
-              <template v-if="r.fetches"> · 联网 {{ r.fetches }} 次</template>
+              <template v-if="r.fetches"> {{ tr('· 联网') }} {{ r.fetches }} {{ tr('次') }}</template>
             </div>
           </div>
-          <span v-if="r.pay_mode" class="pay">{{ payLabel(r.pay_mode) }}<template v-if="r.recipients > 1"> · {{ r.recipients }} 人</template></span>
+          <span v-if="r.current" class="cur">{{ tr('当前') }}</span>
+          <span v-if="r.pay_mode" class="pay">{{ payLabel(r.pay_mode) }}<template v-if="r.recipients > 1"> · {{ r.recipients }} {{ tr('人') }}</template></span>
           <span class="status" :class="r.status">{{ statusText[r.status] ?? r.status }}</span>
         </header>
+        <p v-if="r.parent_id" class="from"><Icon name="edit" :size="14" />{{ tr('改自 #') }}{{ r.parent_id }}：{{ r.instruction }}</p>
         <p v-if="r.error" class="err">{{ r.error }}</p>
         <div v-if="r.content" class="md body" :class="{ clip: !open.has(r.id) }" v-html="renderMarkdown(r.content)" />
         <footer v-if="r.content || r.status !== 'running'">
-          <button v-if="r.content" class="lnk" @click="toggle(r.id)">{{ open.has(r.id) ? '收起' : '展开全文' }}</button>
+          <button v-if="r.content" class="lnk" @click="toggle(r.id)">{{ open.has(r.id) ? tr('收起') : tr('展开全文') }}</button>
           <span class="sp" />
-          <button v-if="r.content" class="lnk" @click="copy(r)"><Icon name="copy" :size="16" />复制</button>
-          <button class="lnk" @click="rerunFor = rerunFor === r.id ? null : r.id"><Icon name="refresh" :size="16" />换模型重跑</button>
+          <button v-if="r.content" class="lnk" @click="copy(r)"><Icon name="copy" :size="16" />{{ tr('复制') }}</button>
+          <button v-if="r.content" class="lnk" :class="{ on: pick.includes(r.id) }" @click="togglePick(r)">{{ pick.includes(r.id) ? tr('已选对比') : tr('对比') }}</button>
+          <button v-if="r.status === 'done' && r.content" class="lnk" @click="reviseFor = reviseFor === r.id ? null : r.id"><Icon name="edit" :size="16" />{{ tr('改一改') }}</button>
+          <button v-if="r.status === 'done' && !r.current && r.content" class="lnk" @click="restore(r)">{{ tr('设为当前') }}</button>
+          <button class="lnk" @click="rerunFor = rerunFor === r.id ? null : r.id"><Icon name="refresh" :size="16" />{{ tr('重跑') }}</button>
         </footer>
+        <div v-if="reviseFor === r.id" class="rv">
+          <textarea v-model="reviseText" class="field" rows="3" maxlength="2000" :placeholder="tr('比如：第二条写详细一点，去掉最后一段')" />
+          <div class="row rr">
+            <select v-model="reviseModel" class="field" :aria-label="tr('模型')">
+              <option value="">{{ tr('默认模型') }}</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
+            </select>
+            <button class="btn pri" :disabled="busy" @click="revise(r)">{{ busy ? tr('修改中…') : tr('生成新版本') }}</button>
+          </div>
+          <p class="hint">{{ tr('只改你说的部分，其余保持原样。新版本由你的额度支付。') }}</p>
+        </div>
         <div v-if="rerunFor === r.id" class="row rr">
-          <select v-model="rerunModel" class="field" aria-label="模型">
-            <option value="">默认模型</option>
+          <select v-model="rerunModel" class="field" :aria-label="tr('模型')">
+            <option value="">{{ tr('默认模型') }}</option>
             <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
           </select>
-          <button class="btn pri" @click="rerun(r)">重跑</button>
+          <button class="btn pri" @click="rerun(r)">{{ tr('重跑') }}</button>
         </div>
       </article>
     </div></div>
@@ -123,9 +199,22 @@ header .d { font-size:12px; color:var(--text-3); }
 .md :deep(p) { margin:0 0 6px; }
 .md :deep(ul), .md :deep(ol) { padding-left:20px; margin:0 0 6px; }
 .md :deep(pre) { background:var(--raise); padding:10px; border-radius:10px; overflow-x:auto; }
-footer { display:flex; gap:12px; align-items:center; }
+footer { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; }
 .sp { flex:1; }
-.lnk { display:inline-flex; gap:4px; align-items:center; font-size:13px; color:var(--accent); }
+.lnk { white-space:nowrap; display:inline-flex; gap:4px; align-items:center; font-size:13px; color:var(--accent); }
 .rr { flex-wrap:nowrap; }
 .rr .field { flex:1; }
+.cur { font-size:12px; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent); white-space:nowrap; }
+.from { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--text-3); margin:0; overflow-wrap:anywhere; }
+.lnk.on { font-weight:600; text-decoration:underline; }
+.rv { display:flex; flex-direction:column; gap:8px; }
+.rv textarea { resize:vertical; font:inherit; }
+.hint, .tip { font-size:12px; color:var(--text-3); margin:0; }
+.tip { margin:0 0 10px; }
+.cmp { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px; margin-bottom:14px; display:flex; flex-direction:column; gap:10px; }
+.dl { font-family:ui-monospace, Menlo, monospace; font-size:13px; line-height:1.6; max-height:50vh; overflow:auto; border-radius:10px; background:var(--raise); padding:8px 0; }
+.dl > div { padding:0 10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.dl .g { display:inline-block; width:1.2em; color:var(--text-3); user-select:none; }
+.dl .add { background:var(--accent-soft); color:var(--accent); }
+.dl .del { background:var(--danger-bg); color:var(--danger); text-decoration:line-through; text-decoration-thickness:1px; }
 </style>

@@ -3,7 +3,7 @@ import { computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import { logout, session, setTheme } from '../session'
-import { i18n, LANGS, setLang, t } from '../i18n'
+import { i18n, LANGS, setLang, t, tr } from '../i18n'
 import { fmtTokens, loadUsage, store } from '../store'
 
 const router = useRouter()
@@ -28,20 +28,20 @@ async function signOut() {
 
 <template>
   <div v-if="session.drawer" class="scrim" @click="session.drawer = false" />
-  <aside v-if="session.drawer" class="drawer" aria-label="菜单" @keydown.esc="session.drawer = false">
+  <aside v-if="session.drawer" class="drawer" :aria-label="tr('菜单')" @keydown.esc="session.drawer = false">
     <div class="who">
       <div class="round av">{{ initial }}</div>
       <div class="min">
         <div class="n">{{ session.user?.display_name || session.user?.username }}</div>
         <div class="r">{{ isAdmin ? t('admin') : t('member') }} · @{{ session.user?.username }}</div>
       </div>
-      <button class="round sm" aria-label="关闭菜单" @click="session.drawer = false"><Icon name="close" /></button>
+      <button class="round sm" :aria-label="tr('关闭菜单')" @click="session.drawer = false"><Icon name="close" /></button>
     </div>
     <RouterLink :to="{ name: 'usage' }" class="quota" :class="{ warn: store.usage?.warn, out: store.usage?.exhausted }">
       <div class="h"><span>{{ t('quota') }}</span><span>{{ store.usage?.exhausted ? t('exhausted') : store.usage?.warn ? t('low') : '' }}</span></div>
       <div class="v">{{ store.usage ? fmtTokens(store.usage.balance) : '—' }} <small>token</small></div>
       <div class="bar"><i :style="{ width: ratio * 100 + '%' }" /></div>
-      <div class="f"><span>近 24 小时 {{ fmtTokens(store.usage?.used_24h ?? 0) }}</span><span>自有 Key {{ fmtTokens(store.usage?.own_tokens_30d ?? 0) }}</span></div>
+      <div class="f"><span>{{ tr('近 24 小时') }} {{ fmtTokens(store.usage?.used_24h ?? 0) }}</span><span>{{ tr('自有 Key') }} {{ fmtTokens(store.usage?.own_tokens_30d ?? 0) }}</span></div>
       <span class="buy">{{ t('topup') }}</span>
     </RouterLink>
     <nav class="nav">
@@ -58,6 +58,7 @@ async function signOut() {
         <RouterLink :to="{ name: 'overview' }" active-class="on"><Icon name="gauge" /><span>{{ t('overview') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
         <RouterLink :to="{ name: 'settings' }" active-class="on"><Icon name="sliders" /><span>{{ t('settings') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
         <RouterLink :to="{ name: 'users' }" active-class="on"><Icon name="users" /><span>{{ t('users') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
+        <RouterLink :to="{ name: 'egress' }" active-class="on"><Icon name="shield" /><span>{{ t('egress') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
         <RouterLink :to="{ name: 'codes' }" active-class="on"><Icon name="ticket" /><span>{{ t('codes') }}</span><span class="tag">{{ t('admin') }}</span></RouterLink>
       </template>
       <hr>

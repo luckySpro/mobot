@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { t } from '../i18n'
+import { t, tr } from '../i18n'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Mascot from '../components/Mascot.vue'
@@ -20,15 +20,15 @@ const error = ref('')
 function deviceName() {
   const ua = navigator.userAgent
   const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
-    : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '浏览器'
-  return `${os} 网页版`
+    : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : tr('浏览器')
+  return tr('{0} 网页版', os)
 }
 
 async function submit() {
   if (busy.value) return
   error.value = ''
   if (!username.value || !password.value) {
-    error.value = '请输入用户名和密码'
+    error.value = tr('请输入用户名和密码')
     return
   }
   busy.value = true
@@ -41,7 +41,7 @@ async function submit() {
     const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/'
     router.replace(next)
   } catch (e) {
-    error.value = e instanceof HttpError ? e.message : '登录失败，请重试'
+    error.value = e instanceof HttpError ? e.message : tr('登录失败，请重试')
   } finally {
     busy.value = false
   }
@@ -71,7 +71,7 @@ async function submit() {
       <div class="buddies" aria-hidden="true"><Mascot name="mo" :size="64" class="mo" /><Mascot name="yun" :size="48" class="yun" /></div>
       <div class="brand">
         <h1>mobot</h1>
-        <p>交代一句，按时办妥</p>
+        <p>{{ tr('交代一句，按时办妥') }}</p>
       </div>
       <form class="card" @submit.prevent="submit">
         <label class="input">
@@ -81,12 +81,12 @@ async function submit() {
         <label class="input">
           <Icon name="key" :size="18" />
           <input v-model="password" :type="show ? 'text' : 'password'" :placeholder="t('password')" :aria-label="t('password')" autocomplete="current-password">
-          <button type="button" class="eye" :aria-label="show ? '隐藏密码' : '显示密码'" @click="show = !show"><Icon name="eye" :size="18" /></button>
+          <button type="button" class="eye" :aria-label="show ? tr('隐藏密码') : tr('显示密码')" @click="show = !show"><Icon name="eye" :size="18" /></button>
         </label>
         <label class="chk"><input v-model="remember" type="checkbox"> {{ t('remember') }}</label>
         <p v-if="error" class="err" role="alert">{{ error }}</p>
         <button class="btn pri go" :disabled="busy">{{ busy ? '…' : t('login') }}</button>
-        <p class="foot">账号由管理员创建，忘记密码请联系管理员重置</p>
+        <p class="foot">{{ tr('账号由管理员创建，忘记密码请联系管理员重置') }}</p>
       </form>
     </section>
   </main>
