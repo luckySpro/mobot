@@ -1,0 +1,554 @@
+//! 设置中心：所有可调业务值在这里声明一次（D20）。
+//!
+//! 界面根据声明自动生成表单；存储只保存与默认值不同的项；
+//! 每次修改由服务层写变更日志，可回滚。
+
+use crate::I18n;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// 设置分类，顺序即界面顺序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Quota,
+    Models,
+    Users,
+    Runtime,
+    Notify,
+    Egress,
+    Client,
+}
+
+impl Category {
+    pub const ALL: [Category; 7] = [
+        Category::Quota,
+        Category::Models,
+        Category::Users,
+        Category::Runtime,
+        Category::Notify,
+        Category::Egress,
+        Category::Client,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Category::Quota => "quota",
+            Category::Models => "models",
+            Category::Users => "users",
+            Category::Runtime => "runtime",
+            Category::Notify => "notify",
+            Category::Egress => "egress",
+            Category::Client => "client",
+        }
+    }
+
+    pub fn label(self) -> I18n {
+        match self {
+            Category::Quota => I18n {
+                zh_hans: "额度与计费",
+                zh_hant: "額度與計費",
+                en: "Quota & billing",
+                ja: "クォータと課金",
+            },
+            Category::Models => I18n {
+                zh_hans: "模型与价格",
+                zh_hant: "模型與價格",
+                en: "Models & pricing",
+                ja: "モデルと価格",
+            },
+            Category::Users => I18n {
+                zh_hans: "用户与权限",
+                zh_hant: "使用者與權限",
+                en: "Users & access",
+                ja: "ユーザーと権限",
+            },
+            Category::Runtime => I18n {
+                zh_hans: "调度与运行",
+                zh_hant: "排程與執行",
+                en: "Scheduling & runs",
+                ja: "スケジュールと実行",
+            },
+            Category::Notify => I18n {
+                zh_hans: "通知",
+                zh_hant: "通知",
+                en: "Notifications",
+                ja: "通知",
+            },
+            Category::Egress => I18n {
+                zh_hans: "出口与安全",
+                zh_hant: "出口與安全",
+                en: "Egress & security",
+                ja: "外部通信とセキュリティ",
+            },
+            Category::Client => I18n {
+                zh_hans: "客户端与升级",
+                zh_hant: "用戶端與升級",
+                en: "Clients & updates",
+                ja: "クライアントと更新",
+            },
+        }
+    }
+}
+
+/// 配置项的值类型与取值范围。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Kind {
+    Integer {
+        min: i64,
+        max: i64,
+        unit: Option<&'static str>,
+    },
+    Percent,
+    Bool,
+    Text {
+        max_len: usize,
+        format: TextFormat,
+    },
+    Secret {
+        max_len: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextFormat {
+    Plain,
+    /// IANA 时区名，如 `Asia/Taipei`、`UTC`。
+    TimeZone,
+    /// `主.次.修订`。
+    Semver,
+    /// 空字符串或 `https://` 开头的地址。
+    HttpsUrlOrEmpty,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingDef {
+    pub key: &'static str,
+    pub category: Category,
+    pub kind: Kind,
+    /// 默认值的 JSON 文本，`default_value()` 解析。
+    pub default: &'static str,
+    pub label: I18n,
+    pub help: I18n,
+}
+
+impl SettingDef {
+    pub fn default_value(&self) -> Value {
+        serde_json::from_str(self.default).unwrap_or(Value::Null)
+    }
+
+    pub fn sensitive(&self) -> bool {
+        matches!(self.kind, Kind::Secret { .. })
+    }
+
+    /// 校验并规范化输入值；返回可直接存储的值。
+    pub fn validate(&self, v: &Value) -> Result<Value, SettingError> {
+        match &self.kind {
+            Kind::Integer { min, max, .. } => {
+                let n = v.as_i64().ok_or(SettingError::WrongType("integer"))?;
+                if n < *min || n > *max {
+                    return Err(SettingError::OutOfRange {
+                        min: *min,
+                        max: *max,
+                    });
+                }
+                Ok(json!(n))
+            }
+            Kind::Percent => {
+                let n = v.as_i64().ok_or(SettingError::WrongType("integer"))?;
+                if !(0..=100).contains(&n) {
+                    return Err(SettingError::OutOfRange { min: 0, max: 100 });
+                }
+                Ok(json!(n))
+            }
+            Kind::Bool => v
+                .as_bool()
+                .map(|b| json!(b))
+                .ok_or(SettingError::WrongType("bool")),
+            Kind::Text { max_len, format } => {
+                let s = v.as_str().ok_or(SettingError::WrongType("string"))?.trim();
+                if s.chars().count() > *max_len {
+                    return Err(SettingError::TooLong(*max_len));
+                }
+                if !format_ok(*format, s) {
+                    return Err(SettingError::BadFormat(*format));
+                }
+                Ok(json!(s))
+            }
+            Kind::Secret { max_len } => {
+                let s = v.as_str().ok_or(SettingError::WrongType("string"))?;
+                if s.chars().count() > *max_len {
+                    return Err(SettingError::TooLong(*max_len));
+                }
+                Ok(json!(s))
+            }
+        }
+    }
+}
+
+fn format_ok(f: TextFormat, s: &str) -> bool {
+    match f {
+        TextFormat::Plain => true,
+        TextFormat::TimeZone => {
+            s == "UTC"
+                || (s.contains('/')
+                    && s.split('/').all(|p| {
+                        !p.is_empty()
+                            && p.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+                    }))
+        }
+        TextFormat::Semver => parse_semver(s).is_some(),
+        TextFormat::HttpsUrlOrEmpty => {
+            s.is_empty()
+                || (s.starts_with("https://") && s.len() > 8 && !s.contains(char::is_whitespace))
+        }
+    }
+}
+
+/// 解析 `主.次.修订`，用于版本比较（0.10.0 > 0.9.0）。
+pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let mut it = s.split('.');
+    let p = |x: Option<&str>| {
+        x.filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()))
+            .and_then(|x| x.parse().ok())
+    };
+    let v = (p(it.next())?, p(it.next())?, p(it.next())?);
+    if it.next().is_some() { None } else { Some(v) }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum SettingError {
+    #[error("未知配置项")]
+    UnknownKey,
+    #[error("类型错误，应为 {0}")]
+    WrongType(&'static str),
+    #[error("超出范围 {min}–{max}")]
+    OutOfRange { min: i64, max: i64 },
+    #[error("长度不能超过 {0}")]
+    TooLong(usize),
+    #[error("格式不正确")]
+    BadFormat(TextFormat),
+}
+
+macro_rules! t {
+    ($a:expr, $b:expr, $c:expr, $d:expr) => {
+        I18n {
+            zh_hans: $a,
+            zh_hant: $b,
+            en: $c,
+            ja: $d,
+        }
+    };
+}
+
+/// 全部配置项。新切片在这里追加自己的项。
+pub static REGISTRY: &[SettingDef] = &[
+    // 额度与计费（D15）
+    SettingDef {
+        key: "quota.signup_grant",
+        category: Category::Quota,
+        kind: Kind::Integer {
+            min: 0,
+            max: 1_000_000_000_000,
+            unit: Some("token"),
+        },
+        default: "1000000",
+        label: t!(
+            "新用户赠送额度",
+            "新使用者贈送額度",
+            "Sign-up grant",
+            "新規ユーザー付与量"
+        ),
+        help: t!(
+            "管理员创建账号时自动发放，只影响之后创建的账号。",
+            "管理員建立帳號時自動發放，只影響之後建立的帳號。",
+            "Granted when an admin creates an account; affects new accounts only.",
+            "管理者がアカウントを作成した時に付与されます。新規アカウントのみ対象です。"
+        ),
+    },
+    SettingDef {
+        key: "quota.warn_ratio",
+        category: Category::Quota,
+        kind: Kind::Percent,
+        default: "20",
+        label: t!(
+            "余额预警比例",
+            "餘額預警比例",
+            "Low-balance warning",
+            "残高警告の割合"
+        ),
+        help: t!(
+            "余额低于该比例时推送提醒。",
+            "餘額低於該比例時推送提醒。",
+            "Notify when the balance falls below this share.",
+            "残高がこの割合を下回ると通知します。"
+        ),
+    },
+    SettingDef {
+        key: "quota.overdraft_tokens",
+        category: Category::Quota,
+        kind: Kind::Integer {
+            min: 0,
+            max: 1_000_000_000,
+            unit: Some("token"),
+        },
+        default: "0",
+        label: t!("允许透支", "允許透支", "Overdraft allowance", "超過許容量"),
+        help: t!(
+            "余额为 0 后最多还能用多少 token 结束当前一轮，0 表示立即熔断。",
+            "餘額為 0 後最多還能用多少 token 結束目前一輪，0 表示立即熔斷。",
+            "Tokens allowed past zero to finish the current turn; 0 stops at once.",
+            "残高 0 の後、現在のターンを終えるために使える量。0 は即停止。"
+        ),
+    },
+    SettingDef {
+        key: "quota.byok_deduct",
+        category: Category::Quota,
+        kind: Kind::Bool,
+        default: "false",
+        label: t!(
+            "自有 Key 扣减额度",
+            "自有 Key 扣減額度",
+            "Charge own-key usage",
+            "自分のキーも消費"
+        ),
+        help: t!(
+            "用户使用自己的模型 Key 时是否扣平台额度，关闭时只记账。",
+            "使用者使用自己的模型 Key 時是否扣平台額度，關閉時只記帳。",
+            "Whether runs on a user's own key consume platform quota; off records usage only.",
+            "ユーザー自身のキー利用時にクォータを消費するか。オフは記録のみ。"
+        ),
+    },
+    SettingDef {
+        key: "quota.redeem_default",
+        category: Category::Quota,
+        kind: Kind::Integer {
+            min: 1,
+            max: 1_000_000_000_000,
+            unit: Some("token"),
+        },
+        default: "200000",
+        label: t!(
+            "兑换码默认面值",
+            "兌換碼預設面值",
+            "Default code value",
+            "引換コードの既定額"
+        ),
+        help: t!(
+            "生成兑换码时预填的面值。",
+            "產生兌換碼時預填的面值。",
+            "Prefilled value for new redeem codes.",
+            "引換コード作成時の初期値。"
+        ),
+    },
+    // 用户与权限（D14）
+    SettingDef {
+        key: "users.device_token_days",
+        category: Category::Users,
+        kind: Kind::Integer {
+            min: 1,
+            max: 365,
+            unit: Some("天"),
+        },
+        default: "30",
+        label: t!(
+            "设备登录有效期",
+            "裝置登入有效期",
+            "Device sign-in lifetime",
+            "端末ログイン有効期間"
+        ),
+        help: t!(
+            "勾选“保持登录”后设备令牌的有效天数；不勾选时为 1 天。",
+            "勾選「保持登入」後裝置權杖的有效天數；不勾選時為 1 天。",
+            "Days a device token lasts with “stay signed in”; otherwise 1 day.",
+            "「ログイン維持」時の端末トークン有効日数。未選択時は 1 日。"
+        ),
+    },
+    SettingDef {
+        key: "users.min_password_len",
+        category: Category::Users,
+        kind: Kind::Integer {
+            min: 8,
+            max: 64,
+            unit: None,
+        },
+        default: "8",
+        label: t!(
+            "密码最短长度",
+            "密碼最短長度",
+            "Minimum password length",
+            "パスワード最小文字数"
+        ),
+        help: t!(
+            "创建账号和修改密码时校验。",
+            "建立帳號和修改密碼時校驗。",
+            "Checked on account creation and password change.",
+            "作成時と変更時に確認します。"
+        ),
+    },
+    // 调度与运行
+    SettingDef {
+        key: "runtime.default_timezone",
+        category: Category::Runtime,
+        kind: Kind::Text {
+            max_len: 64,
+            format: TextFormat::TimeZone,
+        },
+        default: "\"Asia/Taipei\"",
+        label: t!(
+            "默认时区",
+            "預設時區",
+            "Default time zone",
+            "既定のタイムゾーン"
+        ),
+        help: t!(
+            "新建定时任务时预填的时区，使用 IANA 名称。",
+            "新建排程任務時預填的時區，使用 IANA 名稱。",
+            "Prefilled for new schedules; IANA name.",
+            "新しいスケジュールの初期値。IANA 名。"
+        ),
+    },
+    // 通知
+    SettingDef {
+        key: "notify.im_webhook_url",
+        category: Category::Notify,
+        kind: Kind::Text {
+            max_len: 512,
+            format: TextFormat::HttpsUrlOrEmpty,
+        },
+        default: "\"\"",
+        label: t!(
+            "IM 机器人地址",
+            "IM 機器人位址",
+            "IM bot webhook",
+            "IM ボットの URL"
+        ),
+        help: t!(
+            "留空表示不推送到 IM。",
+            "留空表示不推送到 IM。",
+            "Leave empty to disable.",
+            "空欄で無効。"
+        ),
+    },
+    SettingDef {
+        key: "notify.im_secret",
+        category: Category::Notify,
+        kind: Kind::Secret { max_len: 256 },
+        default: "\"\"",
+        label: t!(
+            "IM 机器人签名密钥",
+            "IM 機器人簽章金鑰",
+            "IM bot signing secret",
+            "IM ボット署名キー"
+        ),
+        help: t!(
+            "加密存储，界面只显示掩码。",
+            "加密儲存，介面只顯示遮罩。",
+            "Stored encrypted; shown masked.",
+            "暗号化して保存し、マスク表示します。"
+        ),
+    },
+    // 客户端与升级（D12）
+    SettingDef {
+        key: "client.min_version",
+        category: Category::Client,
+        kind: Kind::Text {
+            max_len: 32,
+            format: TextFormat::Semver,
+        },
+        default: "\"0.1.0\"",
+        label: t!(
+            "最低客户端版本",
+            "最低用戶端版本",
+            "Minimum client version",
+            "最小クライアントバージョン"
+        ),
+        help: t!(
+            "低于此版本的客户端进入强制升级。",
+            "低於此版本的用戶端進入強制升級。",
+            "Clients below this version must update.",
+            "これ未満のクライアントは強制更新になります。"
+        ),
+    },
+];
+
+pub fn find(key: &str) -> Option<&'static SettingDef> {
+    REGISTRY.iter().find(|d| d.key == key)
+}
+
+/// 校验 `key` 是否存在并规范化值。
+pub fn validate(key: &str, v: &Value) -> Result<Value, SettingError> {
+    find(key).ok_or(SettingError::UnknownKey)?.validate(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn registry_is_consistent() {
+        let mut keys = HashSet::new();
+        for d in REGISTRY {
+            assert!(keys.insert(d.key), "重复的键 {}", d.key);
+            assert!(
+                d.key.starts_with(d.category.key()),
+                "{} 的前缀应与分类一致",
+                d.key
+            );
+            let dv = d.default_value();
+            assert_eq!(
+                d.validate(&dv).as_ref(),
+                Ok(&dv),
+                "{} 的默认值必须能通过校验",
+                d.key
+            );
+        }
+    }
+
+    #[test]
+    fn integer_and_percent() {
+        assert_eq!(validate("quota.warn_ratio", &json!(10)), Ok(json!(10)));
+        assert_eq!(
+            validate("quota.warn_ratio", &json!(150)),
+            Err(SettingError::OutOfRange { min: 0, max: 100 })
+        );
+        assert_eq!(
+            validate("quota.signup_grant", &json!("100")),
+            Err(SettingError::WrongType("integer"))
+        );
+        assert_eq!(
+            validate("quota.signup_grant", &json!(-1)),
+            Err(SettingError::OutOfRange {
+                min: 0,
+                max: 1_000_000_000_000
+            })
+        );
+        assert_eq!(validate("nope", &json!(1)), Err(SettingError::UnknownKey));
+    }
+
+    #[test]
+    fn text_formats() {
+        assert!(validate("runtime.default_timezone", &json!("America/New_York")).is_ok());
+        assert!(validate("runtime.default_timezone", &json!("UTC")).is_ok());
+        assert!(validate("runtime.default_timezone", &json!("Taipei")).is_err());
+        assert!(validate("client.min_version", &json!("0.10.0")).is_ok());
+        assert!(validate("client.min_version", &json!("1.0")).is_err());
+        assert!(validate("notify.im_webhook_url", &json!("")).is_ok());
+        assert!(validate("notify.im_webhook_url", &json!("http://x")).is_err());
+        assert_eq!(
+            validate("runtime.default_timezone", &json!("  UTC ")),
+            Ok(json!("UTC"))
+        );
+    }
+
+    #[test]
+    fn semver_order() {
+        assert!(parse_semver("0.10.0") > parse_semver("0.9.0"));
+        assert_eq!(parse_semver("1.2.3.4"), None);
+        assert_eq!(parse_semver("1.x.3"), None);
+    }
+}

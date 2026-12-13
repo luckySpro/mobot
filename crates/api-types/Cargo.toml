@@ -1,0 +1,17 @@
+[package]
+name = "mobot-api-types"
+description = "前后端共用的 DTO 与错误码，导出 TypeScript 类型"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ts-rs.workspace = true
+
+[lints]
+workspace = true
