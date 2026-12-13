@@ -3,8 +3,8 @@ import type { KeySource } from "./KeySource";
 import type { MessageRole } from "./MessageRole";
 import type { MessageStatus } from "./MessageStatus";
 
-export type Message = { id: bigint, role: MessageRole, content: string, status: MessageStatus, model: string | null, key_source: KeySource | null, input_tokens: bigint | null, output_tokens: bigint | null, 
+export type Message = { id: number, role: MessageRole, content: string, status: MessageStatus, model: string | null, key_source: KeySource | null, input_tokens: number | null, output_tokens: number | null, 
 /**
  * 本条扣掉的额度；自有 Key 且不扣额度时为 0。
  */
-charged: bigint | null, created_at: string, };
+charged: number | null, created_at: string, };

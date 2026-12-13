@@ -174,6 +174,38 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
 }
 .top .tools { display:flex; gap:8px; }
 @media (max-width:899px) { .top .tools .grid { display:none; } }
+
+/* 共享能力的出钱方式色标：平台承担 苍筤 / 订阅者平摊 靛青 / 分享者承担 绛紫 */
+:root { --pay-platform:#2E5D4A; --pay-platform-bg:#EEF7F2; --pay-split:#1661AB; --pay-split-bg:#E6F2FF; --pay-owner:#8E354A; --pay-owner-bg:#F7E4EA; }
+:root[data-theme="dark"] { --pay-platform:#7BC092; --pay-platform-bg:#1A3B2E; --pay-split:#63BBD0; --pay-split-bg:#1A3E72; --pay-owner:#F7B7C5; --pay-owner-bg:#310F1B; }
+[data-pay="platform"] { --p:var(--pay-platform); --pb:var(--pay-platform-bg); }
+[data-pay="split"] { --p:var(--pay-split); --pb:var(--pay-split-bg); }
+[data-pay="owner"] { --p:var(--pay-owner); --pb:var(--pay-owner-bg); }
+.pay { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; color:var(--p); background:var(--pb); border-radius:6px; padding:0 7px; line-height:20px; white-space:nowrap; }
+.pay::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--p); }
+[data-view="discover"] .list { display:none; }
+[data-view="discover"] .detail.discover { display:flex; }
+@media (min-width:900px) { [data-view="discover"] .detail.discover { display:flex; } [data-view="discover"] .detail.chat { display:none; } }
+.dbody { flex:1; overflow:auto; padding:0 16px 40px; }
+.dbody .in { max-width:860px; margin:0 auto; }
+.legend { display:flex; gap:8px; flex-wrap:wrap; padding:14px 0 4px; }
+.legend .pay { font-size:12px; line-height:24px; padding:0 10px; }
+.legend-tip { font-size:12px; color:var(--text-3); margin:2px 2px 14px; }
+.shares { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+@media (min-width:640px) { .shares { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.share { background:var(--surface); border:1px solid var(--line); border-bottom:4px solid var(--p); border-radius:18px; padding:14px; display:flex; flex-direction:column; gap:10px; min-width:0; }
+.share .sh { display:flex; gap:12px; align-items:center; }
+.share .sh .t { flex:1; min-width:0; }
+.share .sh .n { font-weight:600; }
+.share .sh .by { font-size:12px; color:var(--text-3); }
+.share p { font-size:13px; color:var(--text-2); overflow-wrap:anywhere; }
+.share .sf { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-3); }
+.share .sf .cost { flex:1; min-width:0; }
+.share .sf .cost b { color:var(--text); font-weight:600; }
+.share .sub { height:32px; padding:0 14px; border-radius:10px; background:var(--p); color:var(--bg); font-weight:600; font-size:13px; }
+.share .sub.done { background:var(--pb); color:var(--p); }
+.mine .item { border-left:4px solid var(--p); }
+.conv.subd .last { display:flex; gap:6px; align-items:center; }
 </style>
 </head>
 <body>
@@ -220,7 +252,7 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
     <div class="convs">
       <div class="conv on"><svg class="mascot" width="52" height="52"><use href="#m-yun"/></svg>
         <div class="body"><div class="row1"><div class="name">早报<span class="tag">每天 9:00</span></div><div class="time">09:02</div></div>
-        <div class="row2"><div class="last">今日 AI 要闻 10 条已整理，等你确认后发到飞书群</div><span class="badge">1</span></div></div></div>
+        <div class="row2"><div class="last">今日 AI 要闻 10 条已整理，等你确认后发到飞书群</div><span class="pay" data-pay="platform">免费</span><span class="badge">1</span></div></div></div>
       <div class="conv"><svg class="mascot" width="52" height="52"><use href="#m-yin"/></svg>
         <div class="body"><div class="row1"><div class="name">汇率盯盘</div><div class="time">08:40</div></div>
         <div class="row2"><div class="last"><b>待确认</b>美元兑台币跌破 31.2，要不要通知家人群？</div></div></div></div>
@@ -229,7 +261,7 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
         <div class="row2"><div class="last">本周提交 23 次，草稿已存进结果库</div></div></div></div>
       <div class="conv"><svg class="mascot" width="52" height="52"><use href="#m-zi"/></svg>
         <div class="body"><div class="row1"><div class="name">论文速读<span class="tag">每周一</span></div><div class="time">12月7日</div></div>
-        <div class="row2"><div class="last">3 篇新论文摘要，其中 1 篇和你的课题相关</div></div></div></div>
+        <div class="row2"><div class="last">3 篇新论文摘要，其中 1 篇和你的课题相关</div><span class="pay" data-pay="split">平摊</span></div></div></div>
       <div class="conv"><svg class="mascot" width="52" height="52"><use href="#m-mo"/></svg>
         <div class="body"><div class="row1"><div class="name">小墨</div><div class="time">12月5日</div></div>
         <div class="row2"><div class="last">好的，已经帮你把这个流程存成技能「抓取→摘要→推送」</div></div></div></div>
@@ -282,6 +314,46 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
     </div></div>
   </section>
 
+  <!-- 发现：共享能力 -->
+  <section class="pane detail discover">
+    <div class="chead">
+      <button class="round back" aria-label="返回"><svg class="i"><use href="#i-back"/></svg></button>
+      <div class="t"><div class="n">发现</div><div class="s">大家分享的能力，订阅后结果会定时发到你的会话里</div></div>
+      <button class="round" aria-label="搜索"><svg class="i"><use href="#i-search"/></svg></button>
+    </div>
+    <div class="dbody"><div class="in">
+      <div class="legend">
+        <span class="pay" data-pay="platform">平台承担 · 免费</span>
+        <span class="pay" data-pay="split">订阅者平摊</span>
+        <span class="pay" data-pay="owner">分享者承担</span>
+      </div>
+      <p class="legend-tip">同一能力不改动时，后台每次只跑一遍，结果同时发给所有订阅者。卡片底边颜色表示这次运行由谁出额度。</p>
+      <div class="gtitle">大家分享的能力</div>
+      <div class="shares">
+        <div class="share" data-pay="platform">
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yun"/></svg><div class="t"><div class="n">AI 早报</div><div class="by">平台精选 · 每天 9:00</div></div><span class="pay">平台承担</span></div>
+          <p>每天整理 AI 行业要闻，挑最重要的 10 条，附来源链接。</p>
+          <div class="sf"><span class="cost">286 人订阅 · <b>免费</b></span><button class="sub done">已订阅</button></div>
+        </div>
+        <div class="share" data-pay="split">
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-zi"/></svg><div class="t"><div class="n">论文速读</div><div class="by">@lin 分享 · 每周一 8:00</div></div><span class="pay">订阅者平摊</span></div>
+          <p>每周挑 3 篇 arXiv 新论文做中文摘要，标出和 Agent 相关的部分。</p>
+          <div class="sf"><span class="cost">42 人订阅 · 每次约 <b>1,180</b> token / 人</span><button class="sub done">已订阅</button></div>
+        </div>
+        <div class="share" data-pay="owner">
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-yin"/></svg><div class="t"><div class="n">汇率与金价日报</div><div class="by">@dicky 分享 · 工作日 17:00</div></div><span class="pay">分享者承担</span></div>
+          <p>美元、日元、台币汇率和金价收盘数据，附一句话点评。</p>
+          <div class="sf"><span class="cost">17 人订阅 · 由分享者出额度</span><button class="sub">订阅</button></div>
+        </div>
+        <div class="share" data-pay="split">
+          <div class="sh"><svg class="mascot" width="44" height="44"><use href="#m-ye"/></svg><div class="t"><div class="n">开源项目周榜</div><div class="by">@mei 分享 · 每周五 20:00</div></div><span class="pay">订阅者平摊</span></div>
+          <p>GitHub 本周增长最快的 10 个 AI 相关项目，附一句话介绍。</p>
+          <div class="sf"><span class="cost">9 人订阅 · 每次约 <b>3,600</b> token / 人</span><button class="sub">订阅</button></div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
   <!-- 设置中心（从抽屉进入，管理员） -->
   <section class="pane detail settings">
     <div class="chead">
@@ -319,13 +391,14 @@ svg.i { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.
       <button class="buy">充值或兑换</button>
     </div>
     <nav class="nav">
+      <button class="on"><svg class="i"><use href="#i-spark"/></svg><span>发现</span><span class="meta">3 个订阅</span></button>
       <button><svg class="i"><use href="#i-box"/></svg><span>结果库</span><span class="meta">128</span></button>
       <button><svg class="i"><use href="#i-spark"/></svg><span>技能</span><span class="meta">6</span></button>
       <button><svg class="i"><use href="#i-clock"/></svg><span>定时任务</span><span class="meta">4 个运行中</span></button>
       <button><svg class="i"><use href="#i-gauge"/></svg><span>用量明细</span></button>
       <button><svg class="i"><use href="#i-key"/></svg><span>模型与密钥</span></button>
       <hr>
-      <button class="on"><svg class="i"><use href="#i-sliders"/></svg><span>设置中心</span><span class="admin">管理员</span></button>
+      <button><svg class="i"><use href="#i-sliders"/></svg><span>设置中心</span><span class="admin">管理员</span></button>
       <button><svg class="i"><use href="#i-shield"/></svg><span>用户管理</span><span class="admin">管理员</span></button>
       <hr>
       <button><svg class="i"><use href="#i-phone"/></svg><span>我的设备</span></button>

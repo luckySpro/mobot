@@ -202,6 +202,7 @@ pub enum ProviderKind {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Provider {
+    #[ts(type = "number")]
     pub id: i64,
     pub name: String,
     pub kind: ProviderKind,
@@ -226,7 +227,9 @@ pub struct ProviderInput {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ModelEntry {
+    #[ts(type = "number")]
     pub id: i64,
+    #[ts(type = "number")]
     pub provider_id: i64,
     /// 厂商的模型名，如 `gpt-4.1-mini`。
     pub model: String,
@@ -240,6 +243,7 @@ pub struct ModelEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ModelInput {
+    #[ts(type = "number")]
     pub provider_id: i64,
     pub model: String,
     pub label: String,
@@ -254,8 +258,11 @@ pub struct ModelInput {
 pub struct ProbeResult {
     pub ok: bool,
     pub message: String,
+    #[ts(type = "number")]
     pub latency_ms: u64,
+    #[ts(type = "number | null")]
     pub input_tokens: Option<i64>,
+    #[ts(type = "number | null")]
     pub output_tokens: Option<i64>,
 }
 
@@ -286,6 +293,7 @@ pub struct OwnKeyInput {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Conversation {
+    #[ts(type = "number")]
     pub id: i64,
     pub assistant: String,
     pub title: String,
@@ -328,15 +336,19 @@ pub enum KeySource {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Message {
+    #[ts(type = "number")]
     pub id: i64,
     pub role: MessageRole,
     pub content: String,
     pub status: MessageStatus,
     pub model: Option<String>,
     pub key_source: Option<KeySource>,
+    #[ts(type = "number | null")]
     pub input_tokens: Option<i64>,
+    #[ts(type = "number | null")]
     pub output_tokens: Option<i64>,
     /// 本条扣掉的额度；自有 Key 且不扣额度时为 0。
+    #[ts(type = "number | null")]
     pub charged: Option<i64>,
     pub created_at: String,
 }
@@ -355,6 +367,7 @@ pub enum ChatEvent {
     /// 已记录用户消息，开始生成。
     Start {
         user_message: Message,
+        #[ts(type = "number")]
         assistant_id: i64,
         model: String,
         key_source: KeySource,
@@ -364,6 +377,7 @@ pub enum ChatEvent {
     },
     Done {
         message: Message,
+        #[ts(type = "number")]
         balance: i64,
     },
     Error {
@@ -386,12 +400,16 @@ pub enum LedgerKind {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct LedgerEntry {
+    #[ts(type = "number")]
     pub id: i64,
     pub kind: LedgerKind,
+    #[ts(type = "number")]
     pub delta: i64,
     pub key_source: Option<KeySource>,
     pub model: Option<String>,
+    #[ts(type = "number | null")]
     pub input_tokens: Option<i64>,
+    #[ts(type = "number | null")]
     pub output_tokens: Option<i64>,
     pub multiplier: Option<String>,
     /// usage 由估算得到（厂商未返回）。
@@ -404,13 +422,18 @@ pub struct LedgerEntry {
 #[ts(export)]
 pub struct UsageSummary {
     /// 平台额度余额（token）。
+    #[ts(type = "number")]
     pub balance: i64,
     /// 累计获得：赠送 + 充值 + 兑换 + 调整中的正数。
+    #[ts(type = "number")]
     pub total_granted: i64,
     /// 近 24 小时 / 近 30 天平台额度扣减。
+    #[ts(type = "number")]
     pub used_24h: i64,
+    #[ts(type = "number")]
     pub used_30d: i64,
     /// 近 30 天用自有 Key 的 token（只记账）。
+    #[ts(type = "number")]
     pub own_tokens_30d: i64,
     pub warn: bool,
     pub exhausted: bool,
@@ -421,6 +444,7 @@ pub struct UsageSummary {
 #[ts(export)]
 pub struct AdjustQuotaRequest {
     /// 正数加额度，负数扣额度。
+    #[ts(type = "number")]
     pub amount: i64,
     pub note: Option<String>,
 }
@@ -430,6 +454,7 @@ pub struct AdjustQuotaRequest {
 pub struct CreateRedeemCodesRequest {
     pub count: u32,
     /// 不填用设置 `quota.redeem_default`。
+    #[ts(type = "number | null")]
     pub amount: Option<i64>,
     pub note: Option<String>,
     /// 有效天数，不填表示不过期。
@@ -439,10 +464,12 @@ pub struct CreateRedeemCodesRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RedeemCode {
+    #[ts(type = "number")]
     pub id: i64,
     /// 只在创建时返回明文，之后只有 `hint`。
     pub code: Option<String>,
     pub hint: String,
+    #[ts(type = "number")]
     pub amount: i64,
     pub note: String,
     pub created_at: String,
@@ -461,7 +488,10 @@ pub struct RedeemRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct UserQuota {
+    #[ts(type = "number")]
     pub user_id: i64,
+    #[ts(type = "number")]
     pub balance: i64,
+    #[ts(type = "number")]
     pub used_30d: i64,
 }

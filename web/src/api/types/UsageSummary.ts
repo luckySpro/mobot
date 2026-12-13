@@ -5,16 +5,16 @@ export type UsageSummary = {
 /**
  * 平台额度余额（token）。
  */
-balance: bigint, 
+balance: number, 
 /**
  * 累计获得：赠送 + 充值 + 兑换 + 调整中的正数。
  */
-total_granted: bigint, 
+total_granted: number, 
 /**
  * 近 24 小时 / 近 30 天平台额度扣减。
  */
-used_24h: bigint, used_30d: bigint, 
+used_24h: number, used_30d: number, 
 /**
  * 近 30 天用自有 Key 的 token（只记账）。
  */
-own_tokens_30d: bigint, warn: boolean, exhausted: boolean, recent: Array<LedgerEntry>, };
+own_tokens_30d: number, warn: boolean, exhausted: boolean, recent: Array<LedgerEntry>, };

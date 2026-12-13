@@ -5,8 +5,12 @@ import { get, patch, post, HttpError } from '../api'
 import { fmtTime, session, toast } from '../session'
 import type { User } from '../api/types/User'
 import type { Role } from '../api/types/Role'
+import type { UserQuota } from '../api/types/UserQuota'
+import { fmtTokens } from '../store'
 
 const list = ref<User[]>([])
+const quotas = ref<Record<number, UserQuota>>({})
+const adj = reactive({ amount: '', note: '' })
 const loading = ref(true)
 const creating = ref(false)
 const editing = ref<number | null>(null)
@@ -19,6 +23,8 @@ async function load() {
   loading.value = true
   try {
     list.value = await get<User[]>('/admin/users')
+    const qs = await get<UserQuota[]>('/admin/quotas')
+    quotas.value = Object.fromEntries(qs.map((q) => [q.user_id, q]))
   } catch (e) {
     toast(e instanceof HttpError ? e.message : '加载失败')
   } finally {
@@ -87,6 +93,23 @@ async function toggle(u: User) {
   }
 }
 
+async function adjust(u: User) {
+  err.value = ''
+  const amount = Number(String(adj.amount).replace(/[,\s]/g, ''))
+  if (!Number.isInteger(amount) || amount === 0) {
+    err.value = '请输入非零整数，负数表示扣减'
+    return
+  }
+  try {
+    const r = await post<{ balance: number }>(`/admin/users/${u.id}/quota`, { amount, note: adj.note || null })
+    toast(`${amount > 0 ? '已加' : '已扣'} ${fmtTokens(Math.abs(amount))} token，余额 ${fmtTokens(r.balance)}`)
+    Object.assign(adj, { amount: '', note: '' })
+    await load()
+  } catch (e) {
+    err.value = msg(e)
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -119,7 +142,7 @@ onMounted(load)
                 <span v-if="u.disabled" class="tag warn">已停用</span>
                 <span v-if="u.id === session.user?.id" class="tag">我</span>
               </div>
-              <div class="d">@{{ u.username }} · 创建于 {{ fmtTime(u.created_at) }}</div>
+              <div class="d">@{{ u.username }} · 余额 {{ fmtTokens(quotas[u.id]?.balance ?? 0) }} · 近 30 天 {{ fmtTokens(quotas[u.id]?.used_30d ?? 0) }}</div>
             </div>
             <button class="btn sec" @click="open(u)">{{ editing === u.id ? '收起' : '编辑' }}</button>
           </div>
@@ -128,6 +151,8 @@ onMounted(load)
               <label>显示名<input v-model="edit.display_name" class="field"></label>
               <label>角色<select v-model="edit.role" class="field" :disabled="u.id === session.user?.id"><option value="member">成员</option><option value="admin">管理员</option></select></label>
               <label class="span">重置密码<input v-model="edit.password" class="field" type="text" autocomplete="new-password" placeholder="留空不修改"></label>
+              <label>调整额度（token）<input v-model="adj.amount" class="field" inputmode="numeric" placeholder="如 500000，负数为扣减"></label>
+              <label>额度备注<div class="inl"><input v-model="adj.note" class="field" placeholder="可选"><button type="button" class="btn sec" @click="adjust(u)">调整</button></div></label>
             </div>
             <p v-if="err" class="err">{{ err }}</p>
             <div class="acts">
@@ -148,6 +173,8 @@ onMounted(load)
 .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 @media (max-width:520px) { .grid2 { grid-template-columns:minmax(0,1fr); } }
 .span { grid-column:1 / -1; }
+.inl { display:flex; gap:8px; }
+.inl .field { flex:1; min-width:0; }
 label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-3); }
 .field { color:var(--text); }
 select.field { appearance:auto; }

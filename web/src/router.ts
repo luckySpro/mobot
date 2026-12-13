@@ -9,9 +9,12 @@ export const router = createRouter({
       path: '/',
       component: () => import('./views/Shell.vue'),
       children: [
-        { path: '', name: 'home', component: () => import('./views/Chat.vue') },
+        { path: '', name: 'home', component: () => import('./views/Welcome.vue') },
         { path: 'chat/:id', name: 'chat', component: () => import('./views/Chat.vue') },
         { path: 'discover', name: 'discover', component: () => import('./views/Discover.vue') },
+        { path: 'usage', name: 'usage', component: () => import('./views/Usage.vue') },
+        { path: 'keys', name: 'keys', component: () => import('./views/Keys.vue') },
+        { path: 'codes', name: 'codes', component: () => import('./views/Codes.vue'), meta: { admin: true } },
         { path: 'devices', name: 'devices', component: () => import('./views/Devices.vue') },
         { path: 'settings', name: 'settings', component: () => import('./views/Settings.vue'), meta: { admin: true } },
         { path: 'users', name: 'users', component: () => import('./views/Users.vue'), meta: { admin: true } },

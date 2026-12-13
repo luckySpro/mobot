@@ -3,4 +3,4 @@
 /**
  * 管理员看到的用户额度一览。
  */
-export type UserQuota = { user_id: bigint, balance: bigint, used_30d: bigint, };
+export type UserQuota = { user_id: number, balance: number, used_30d: number, };

@@ -1,21 +1,45 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import Drawer from '../components/Drawer.vue'
 import { session, toast } from '../session'
+import { loadConvs, loadUsage, newConversation, relTime, store } from '../store'
+import { HttpError } from '../api'
 
 const route = useRoute()
+const router = useRouter()
 // 手机单栏：首页显示会话列表，其他路由显示详情。
 const detailOpen = computed(() => route.name !== 'home')
 const initial = computed(() => (session.user?.display_name || session.user?.username || '?').slice(0, 1).toUpperCase())
+const currentId = computed(() => (route.name === 'chat' ? Number(route.params.id) : null))
 
-// 1.0 还没有会话存储，先只放置顶的小墨。
-const pins = [{ id: 'mo', name: '小墨', mascot: 'mo' }]
-function soon() {
-  toast('新建会话会在接入模型后开放')
+async function create() {
+  try {
+    const c = await newConversation()
+    router.push({ name: 'chat', params: { id: c.id } })
+  } catch (e) {
+    toast(e instanceof HttpError ? e.message : '新建会话失败')
+  }
 }
+
+/** 点置顶的小墨：打开最近的会话，没有就新建。 */
+function openMo() {
+  const c = store.convs.find((x) => x.assistant === 'mo')
+  if (c) router.push({ name: 'chat', params: { id: c.id } })
+  else create()
+}
+
+/** 列表预览去掉 Markdown 记号。 */
+function plain(s: string | null) {
+  return (s ?? '').replace(/```[\s\S]*?```/g, '[代码]').replace(/[*#`>]/g, '').replace(/^\s*[-\d.)]+\s+/gm, '').replace(/\s+/g, ' ').trim()
+}
+
+onMounted(() => {
+  loadConvs()
+  loadUsage()
+})
 </script>
 
 <template>
@@ -26,29 +50,31 @@ function soon() {
         <div class="search topsearch"><Icon name="search" :size="18" />搜索</div>
         <div class="tools">
           <button class="round grid" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
-          <button class="round" aria-label="新建会话" @click="soon"><Icon name="plus" /></button>
+          <button class="round" aria-label="新建会话" @click="create"><Icon name="plus" /></button>
         </div>
       </div>
       <div class="pins">
-        <RouterLink v-for="p in pins" :key="p.id" :to="{ name: 'chat', params: { id: p.id } }" class="pin">
-          <Mascot :name="p.mascot" :size="84" />{{ p.name }}
-        </RouterLink>
+        <button class="pin" @click="openMo"><Mascot name="mo" :size="84" />小墨</button>
       </div>
       <div class="convs">
-        <RouterLink :to="{ name: 'chat', params: { id: 'mo' } }" class="conv" :class="{ on: route.name === 'home' || route.params.id === 'mo' }">
+        <RouterLink v-for="c in store.convs" :key="c.id" :to="{ name: 'chat', params: { id: c.id } }" class="conv" :class="{ on: currentId === c.id }">
           <Mascot name="mo" :size="52" />
           <div class="body">
-            <div class="row1"><div class="name">小墨</div></div>
-            <div class="last">你好，我是小墨。模型接入后就能和我聊天、布置定时任务了。</div>
+            <div class="row1"><div class="name">{{ c.title }}</div><div class="time">{{ relTime(c.updated_at) }}</div></div>
+            <div class="last">{{ plain(c.last_message) || '还没有消息' }}</div>
           </div>
         </RouterLink>
+        <div v-if="store.convsLoaded && !store.convs.length" class="none">
+          <p>还没有会话</p>
+          <button class="btn pri" @click="create"><Icon name="plus" :size="18" />和小墨聊聊</button>
+        </div>
       </div>
       <div class="dock">
         <button class="round" aria-label="更多功能" @click="session.drawer = true"><Icon name="grid" /></button>
         <div class="search"><Icon name="search" />搜索会话和结果</div>
       </div>
     </section>
-    <section class="detail-pane"><RouterView /></section>
+    <section class="detail-pane"><RouterView :key="route.fullPath" /></section>
     <Drawer />
   </div>
 </template>
@@ -70,11 +96,14 @@ function soon() {
 .search { flex:1; height:52px; border-radius:26px; background:var(--raise); display:flex; align-items:center; gap:10px; padding:0 18px; color:var(--text-3); }
 .topsearch { display:none; }
 .pins { display:flex; justify-content:center; gap:44px; padding:26px 0 22px; }
-.pin { display:flex; flex-direction:column; align-items:center; gap:10px; color:var(--text-2); font-size:14px; text-decoration:none; }
+.pin { display:flex; flex-direction:column; align-items:center; gap:10px; color:var(--text-2); font-size:14px; }
 .convs { flex:1; overflow:auto; padding:4px 0 100px; }
 .conv { display:flex; gap:14px; align-items:center; padding:12px 18px; color:inherit; text-decoration:none; }
 .conv .body { flex:1; min-width:0; }
-.conv .name { font-weight:600; font-size:16px; }
+.conv .row1 { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.conv .name { font-weight:600; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.conv .time { font-size:12px; color:var(--text-3); flex:none; }
+.none { text-align:center; color:var(--text-3); padding:32px 16px; display:flex; flex-direction:column; align-items:center; gap:12px; }
 .conv .last { color:var(--text-3); font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .dock { position:absolute; left:0; right:0; bottom:0; padding:12px 18px 22px; display:flex; gap:12px; background:linear-gradient(transparent,var(--bg) 35%); }
 .dock .round { width:52px; height:52px; }

@@ -1,7 +1,130 @@
 <script setup lang="ts">
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
-import { session } from '../session'
+import { del, get, streamPost, HttpError } from '../api'
+import { session, toast } from '../session'
+import { fmtTokens, loadConvs, loadUsage, store } from '../store'
+import { renderMarkdown } from '../md'
+import type { Message } from '../api/types/Message'
+import type { ChatEvent } from '../api/types/ChatEvent'
+
+const route = useRoute()
+const router = useRouter()
+const id = Number(route.params.id)
+const msgs = ref<Message[]>([])
+const loading = ref(true)
+const notFound = ref(false)
+const draft = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const busy = ref(false)
+const blocked = ref<{ code: string; message: string } | null>(null)
+const confirmDelete = ref(false)
+const scroller = ref<HTMLElement>()
+const input = ref<HTMLTextAreaElement>()
+let abort: AbortController | null = null
+
+const conv = computed(() => store.convs.find((c) => c.id === id))
+const coarse = window.matchMedia('(pointer: coarse)').matches
+
+function scrollDown() {
+  nextTick(() => scroller.value?.scrollTo({ top: scroller.value.scrollHeight }))
+}
+
+function autosize() {
+  const el = input.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 180) + 'px'
+}
+
+async function load() {
+  try {
+    msgs.value = await get<Message[]>(`/conversations/${id}/messages`)
+    if (!store.convsLoaded) await loadConvs()
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 404) notFound.value = true
+    else toast(e instanceof HttpError ? e.message : '加载失败')
+  } finally {
+    loading.value = false
+    scrollDown()
+    nextTick(autosize)
+  }
+}
+
+function meta(m: Message): string {
+  if (m.role !== 'assistant' || m.status !== 'done') return ''
+  const parts = [m.model ?? '']
+  if (m.input_tokens != null) parts.push(`${fmtTokens((m.input_tokens ?? 0) + (m.output_tokens ?? 0))} token`)
+  if (m.key_source === 'own') parts.push(m.charged ? `自有 Key · 扣 ${fmtTokens(m.charged)}` : '自有 Key · 不扣额度')
+  else if (m.charged != null) parts.push(`扣 ${fmtTokens(m.charged)}`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+async function send() {
+  const text = draft.value.trim()
+  if (!text || busy.value) return
+  busy.value = true
+  blocked.value = null
+  draft.value = ''
+  nextTick(autosize)
+  let streaming: Message | null = null
+  abort = new AbortController()
+  try {
+    await streamPost(`/conversations/${id}/messages`, { content: text }, (_name, ev: ChatEvent) => {
+      if (ev.type === 'start') {
+        msgs.value.push(ev.user_message)
+        streaming = {
+          id: ev.assistant_id, role: 'assistant', content: '', status: 'streaming', model: ev.model, key_source: ev.key_source,
+          input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at,
+        }
+        msgs.value.push(streaming)
+        streaming = msgs.value[msgs.value.length - 1]
+      } else if (ev.type === 'delta' && streaming) {
+        streaming.content += ev.text
+      } else if (ev.type === 'done') {
+        const i = msgs.value.findIndex((m) => m.id === ev.message.id)
+        if (i >= 0) msgs.value[i] = ev.message
+        if (store.usage) store.usage.balance = ev.balance
+      } else if (ev.type === 'error' && streaming) {
+        streaming.status = 'error'
+        streaming.content = streaming.content || ev.message
+      }
+      scrollDown()
+    }, abort.signal)
+  } catch (e) {
+    draft.value = text
+    if (e instanceof HttpError && (e.body.code === 'quota_exhausted' || e.body.code === 'unavailable')) blocked.value = { code: e.body.code, message: e.message }
+    else if (!(e instanceof DOMException)) toast(e instanceof HttpError ? e.message : '发送失败')
+  } finally {
+    busy.value = false
+    abort = null
+    loadConvs()
+    loadUsage()
+    scrollDown()
+  }
+}
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !coarse && !e.isComposing) {
+    e.preventDefault()
+    send()
+  }
+}
+
+async function remove() {
+  if (!confirmDelete.value) {
+    confirmDelete.value = true
+    setTimeout(() => (confirmDelete.value = false), 3000)
+    return
+  }
+  await del(`/conversations/${id}`)
+  store.convs = store.convs.filter((c) => c.id !== id)
+  toast('会话已删除')
+  router.replace({ name: 'home' })
+}
+
+onMounted(load)
 </script>
 
 <template>
@@ -9,32 +132,91 @@ import { session } from '../session'
     <div class="chead">
       <RouterLink :to="{ name: 'home' }" class="round sm back" aria-label="返回"><Icon name="back" /></RouterLink>
       <Mascot name="mo" :size="36" />
-      <div class="t"><div class="n">小墨</div><div class="s">通用助手</div></div>
+      <div class="t"><div class="n">{{ conv?.title ?? '小墨' }}</div><div class="s">小墨 · 通用助手</div></div>
+      <button class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? '再点一次确认删除' : '删除会话'" @click="remove">
+        <span v-if="confirmDelete" class="cf">确认删除</span><Icon v-else name="trash" :size="20" />
+      </button>
     </div>
-    <div class="msgs">
+    <div ref="scroller" class="msgs">
       <div class="wrap">
-        <div class="bot"><Mascot name="mo" :size="32" /><div class="txt">
-          你好，{{ session.user?.display_name || session.user?.username }}。我是小墨。<br>
-          现在服务端、账号和设置中心已经就绪，模型接入之后就能在这里聊天、布置每天定时跑的任务，结果也会直接发到这个会话里。
-        </div></div>
+        <p v-if="loading" class="empty">加载中…</p>
+        <p v-else-if="notFound" class="empty">会话不存在或已删除。</p>
+        <template v-else>
+          <div v-if="!msgs.length" class="bot"><Mascot name="mo" :size="32" /><div class="col"><div class="txt">
+            你好，{{ session.user?.display_name || session.user?.username }}。我是小墨，有什么想问的、想让我定时帮你做的，直接说就好。
+          </div></div></div>
+          <template v-for="m in msgs" :key="m.id">
+            <div v-if="m.role === 'user'" class="me-msg">{{ m.content }}</div>
+            <div v-else class="bot">
+              <Mascot name="mo" :size="32" />
+              <div class="col">
+                <div v-if="m.status === 'error'" class="card errc"><div class="ch">没有完成</div><p>{{ m.content }}</p></div>
+                <div v-else class="txt md">
+                  <span v-if="m.status === 'streaming' && !m.content" class="typing"><i /><i /><i /></span>
+                  <div v-else v-html="renderMarkdown(m.content)" />
+                </div>
+                <div v-if="meta(m)" class="meta">{{ meta(m) }}</div>
+              </div>
+            </div>
+          </template>
+          <div v-if="blocked" class="card ask">
+            <div class="ch">{{ blocked.code === 'quota_exhausted' ? '额度用完了' : '还不能对话' }}</div>
+            <p>{{ blocked.message }}</p>
+            <div class="acts">
+              <RouterLink v-if="blocked.code === 'quota_exhausted'" :to="{ name: 'usage' }" class="btn pri">充值或兑换</RouterLink>
+              <RouterLink :to="{ name: 'keys' }" class="btn sec">填写自己的 Key</RouterLink>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
-    <div class="composer"><div class="box">
-      <Icon name="plus" />
-      <input class="ph" placeholder="模型接入后即可发送消息" disabled>
-      <button class="send" aria-label="发送" disabled><Icon name="send" /></button>
-    </div></div>
+    <div v-if="!notFound" class="composer"><div class="box">
+      <textarea
+        ref="input" v-model="draft" rows="1" placeholder="发消息给小墨" aria-label="消息"
+        @input="autosize" @keydown="onKey"
+      />
+      <button class="send" aria-label="发送" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
+    </div>
+      <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">平台额度剩余 {{ fmtTokens(store.usage.balance) }} token，<RouterLink :to="{ name: 'usage' }">去充值</RouterLink></div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .round.sm { color:var(--text-2); }
+.del.warn { width:auto; padding:0 12px; border-radius:12px; background:var(--danger-bg); color:var(--danger); font-size:13px; font-weight:600; }
 .msgs { flex:1; overflow:auto; padding:18px 16px 24px; }
 .wrap { max-width:760px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
+.me-msg { align-self:flex-end; max-width:82%; background:var(--accent); color:var(--on-accent); padding:10px 14px; border-radius:18px 18px 6px 18px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .bot { display:flex; gap:10px; align-items:flex-start; }
-.txt { flex:1; min-width:0; overflow-wrap:anywhere; }
+.col { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
+.txt { overflow-wrap:anywhere; }
+.meta { font-size:11px; color:var(--text-3); }
+.md :deep(p) { margin:0 0 8px; }
+.md :deep(p:last-child) { margin-bottom:0; }
+.md :deep(p.h) { font-weight:700; margin-top:6px; }
+.md :deep(ul), .md :deep(ol) { padding-left:20px; margin:0 0 8px; }
+.md :deep(code) { font-family:ui-monospace,Menlo,monospace; font-size:13px; background:var(--raise); padding:1px 5px; border-radius:6px; }
+.md :deep(pre) { background:var(--raise); padding:12px; border-radius:12px; overflow-x:auto; margin:0 0 8px; }
+.md :deep(pre code) { background:none; padding:0; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:14px; }
+.card .ch { font-size:12px; font-weight:600; margin-bottom:6px; }
+.card p { font-size:14px; color:var(--text-2); overflow-wrap:anywhere; }
+.errc { border-color:var(--danger); background:var(--danger-bg); }
+.errc .ch { color:var(--danger); }
+.ask { border-color:var(--warn); background:var(--warn-bg); }
+.ask .ch { color:var(--warn); }
+.acts { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+.acts .btn { text-decoration:none; }
+.typing { display:inline-flex; gap:4px; padding:8px 0; }
+.typing i { width:6px; height:6px; border-radius:50%; background:var(--text-3); animation:blink 1.2s infinite; }
+.typing i:nth-child(2) { animation-delay:.2s; }
+.typing i:nth-child(3) { animation-delay:.4s; }
+@keyframes blink { 0%, 80%, 100% { opacity:.25; } 40% { opacity:1; } }
 .composer { padding:10px 16px 20px; }
-.box { max-width:760px; margin:0 auto; display:flex; align-items:center; gap:10px; background:var(--raise); border-radius:26px; padding:6px 6px 6px 14px; color:var(--text-3); }
-.ph { flex:1; min-width:0; background:none; border:0; outline:none; }
-.send { width:40px; height:40px; border-radius:50%; background:var(--accent); color:var(--on-accent); display:grid; place-items:center; }
+.box { max-width:760px; margin:0 auto; display:flex; align-items:flex-end; gap:10px; background:var(--raise); border-radius:26px; padding:6px 6px 6px 18px; }
+textarea { flex:1; min-width:0; background:none; border:0; outline:none; resize:none; font:inherit; color:var(--text); line-height:1.5; padding:8px 0; max-height:180px; }
+textarea::placeholder { color:var(--text-3); }
+.send { width:40px; height:40px; border-radius:50%; background:var(--accent); color:var(--on-accent); display:grid; place-items:center; flex:none; }
+.hint { max-width:760px; margin:8px auto 0; font-size:12px; color:var(--warn); text-align:center; }
 </style>

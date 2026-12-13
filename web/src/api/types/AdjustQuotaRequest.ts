@@ -4,4 +4,4 @@ export type AdjustQuotaRequest = {
 /**
  * 正数加额度，负数扣额度。
  */
-amount: bigint, note: string | null, };
+amount: number, note: string | null, };

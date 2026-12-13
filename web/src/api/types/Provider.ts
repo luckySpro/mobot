@@ -2,7 +2,7 @@
 import type { ModelEntry } from "./ModelEntry";
 import type { ProviderKind } from "./ProviderKind";
 
-export type Provider = { id: bigint, name: string, kind: ProviderKind, base_url: string, 
+export type Provider = { id: number, name: string, kind: ProviderKind, base_url: string, 
 /**
  * 是否已填写 Key；Key 本身从不返回。
  */

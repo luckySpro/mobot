@@ -2,7 +2,7 @@
 import type { KeySource } from "./KeySource";
 import type { LedgerKind } from "./LedgerKind";
 
-export type LedgerEntry = { id: bigint, kind: LedgerKind, delta: bigint, key_source: KeySource | null, model: string | null, input_tokens: bigint | null, output_tokens: bigint | null, multiplier: string | null, 
+export type LedgerEntry = { id: number, kind: LedgerKind, delta: number, key_source: KeySource | null, model: string | null, input_tokens: number | null, output_tokens: number | null, multiplier: string | null, 
 /**
  * usage 由估算得到（厂商未返回）。
  */

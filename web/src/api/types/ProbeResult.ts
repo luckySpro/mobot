@@ -3,4 +3,4 @@
 /**
  * 连通性自检结果。
  */
-export type ProbeResult = { ok: boolean, message: string, latency_ms: bigint, input_tokens: bigint | null, output_tokens: bigint | null, };
+export type ProbeResult = { ok: boolean, message: string, latency_ms: number, input_tokens: number | null, output_tokens: number | null, };

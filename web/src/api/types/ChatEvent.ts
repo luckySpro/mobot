@@ -5,4 +5,4 @@ import type { Message } from "./Message";
 /**
  * 发送消息后的 SSE 事件，`event:` 名即 `type`。
  */
-export type ChatEvent = { "type": "start", user_message: Message, assistant_id: bigint, model: string, key_source: KeySource, } | { "type": "delta", text: string, } | { "type": "done", message: Message, balance: bigint, } | { "type": "error", code: string, message: string, };
+export type ChatEvent = { "type": "start", user_message: Message, assistant_id: number, model: string, key_source: KeySource, } | { "type": "delta", text: string, } | { "type": "done", message: Message, balance: number, } | { "type": "error", code: string, message: string, };

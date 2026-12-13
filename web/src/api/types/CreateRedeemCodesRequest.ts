@@ -4,7 +4,7 @@ export type CreateRedeemCodesRequest = { count: number,
 /**
  * 不填用设置 `quota.redeem_default`。
  */
-amount: bigint | null, note: string | null, 
+amount: number | null, note: string | null, 
 /**
  * 有效天数，不填表示不过期。
  */
