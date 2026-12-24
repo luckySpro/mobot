@@ -41,7 +41,7 @@ const q = ref('')
 const convs = computed(() => {
   const kw = q.value.trim().toLowerCase()
   if (!kw) return store.convs
-  return store.convs.filter((c) => (c.title + ' ' + (c.last_message ?? '')).toLowerCase().includes(kw))
+  return store.convs.filter((c) => (sysText(c.title) + ' ' + (c.last_message ?? '')).toLowerCase().includes(kw))
 })
 
 onMounted(() => {

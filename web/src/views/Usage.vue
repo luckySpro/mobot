@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get, post, HttpError } from '../api'
 import { fmtTime, toast } from '../session'
-import { fmtTokens, store, sysText } from '../store'
+import { fmtTokens, store, storeEpoch, sysText } from '../store'
 import type { UsageSummary } from '../api/types/UsageSummary'
 import type { LedgerEntry } from '../api/types/LedgerEntry'
 
@@ -14,8 +14,9 @@ const busy = ref(false)
 const err = ref('')
 
 async function load() {
+  const e = storeEpoch()
   u.value = await get<UsageSummary>('/me/usage?limit=100')
-  store.usage = u.value
+  if (e === storeEpoch()) store.usage = u.value
 }
 
 async function redeem() {

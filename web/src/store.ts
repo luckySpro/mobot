@@ -9,19 +9,29 @@ export const store = reactive({
   convs: [] as Conversation[],
   convsLoaded: false,
   usage: null as UsageSummary | null,
+  /** 从欢迎页带进新会话输入框的文字，用一次就清空。 */
+  prefill: '',
 })
 
+let epoch = 0
+/** 每次退出或换账号加一；请求返回时若已变化，说明结果属于上一个账号，丢弃。 */
+export const storeEpoch = () => epoch
+
 export async function loadConvs() {
+  const e = epoch
   try {
-    store.convs = await get<Conversation[]>('/conversations')
+    const list = await get<Conversation[]>('/conversations')
+    if (e === epoch) store.convs = list
   } finally {
-    store.convsLoaded = true
+    if (e === epoch) store.convsLoaded = true
   }
 }
 
 export async function loadUsage() {
+  const e = epoch
   try {
-    store.usage = await get<UsageSummary>('/me/usage?limit=30')
+    const u = await get<UsageSummary>('/me/usage?limit=30')
+    if (e === epoch) store.usage = u
   } catch {
     /* 抽屉里的额度卡片失败时不打断主流程 */
   }
@@ -29,14 +39,17 @@ export async function loadUsage() {
 
 /** 退出或换账号时清空，避免下一个人看到上一个人的会话。 */
 export function resetStore() {
+  epoch++
+  store.prefill = ''
   store.convs = []
   store.convsLoaded = false
   store.usage = null
 }
 
 export async function newConversation(): Promise<Conversation> {
+  const e = epoch
   const c = await post<Conversation>('/conversations', {})
-  store.convs.unshift(c)
+  if (e === epoch) store.convs.unshift(c)
   return c
 }
 

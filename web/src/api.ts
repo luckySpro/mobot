@@ -43,7 +43,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     throw new HttpError(res.status, { code: 'http', message: tr('请求失败（{0}）', res.status) })
   }
   if (!res.ok) {
-    if (res.status === 401 && path !== '/auth/login') onUnauthorized()
+    // 只处理当前令牌失效；换账号后才返回的旧请求不影响新登录。
+    if (res.status === 401 && path !== '/auth/login' && token === getToken()) onUnauthorized()
     throw new HttpError(res.status, data ?? { code: 'http', message: tr('请求失败（{0}）', res.status) })
   }
   return data as T
@@ -74,7 +75,7 @@ export async function streamPost(path: string, body: unknown, onEvent: (name: st
     } catch {
       data = { code: 'http', message: tr('请求失败（{0}）', res.status) }
     }
-    if (res.status === 401) onUnauthorized()
+    if (res.status === 401 && token === getToken()) onUnauthorized()
     throw new HttpError(res.status, data)
   }
   const reader = res.body.getReader()

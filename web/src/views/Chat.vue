@@ -6,7 +6,7 @@ import Mascot from '../components/Mascot.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
 import { payLabel, t, tr } from '../i18n'
 import { session, toast } from '../session'
-import { errText, fmtTokens, loadConvs, loadUsage, schedText, store, sysText } from '../store'
+import { errText, fmtTokens, loadConvs, loadUsage, schedText, store, storeEpoch, sysText } from '../store'
 import { renderMarkdown } from '../md'
 import type { Message } from '../api/types/Message'
 import type { ChatEvent } from '../api/types/ChatEvent'
@@ -17,7 +17,8 @@ const id = Number(route.params.id)
 const msgs = ref<Message[]>([])
 const loading = ref(true)
 const notFound = ref(false)
-const draft = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const draft = ref(store.prefill)
+store.prefill = ''
 const busy = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)
@@ -93,6 +94,7 @@ function meta(m: Message): string {
 async function send() {
   const text = draft.value.trim()
   if (!text || busy.value) return
+  const epoch = storeEpoch()
   busy.value = true
   blocked.value = null
   draft.value = ''
@@ -115,7 +117,7 @@ async function send() {
       } else if (ev.type === 'done') {
         const i = msgs.value.findIndex((m) => m.id === ev.message.id)
         if (i >= 0) msgs.value[i] = ev.message
-        if (store.usage) store.usage.balance = ev.balance
+        if (store.usage && epoch === storeEpoch()) store.usage.balance = ev.balance
       } else if (ev.type === 'error' && streaming) {
         streaming.status = 'error'
         streaming.content = streaming.content || ev.message
@@ -158,11 +160,7 @@ async function remove() {
   router.replace({ name: 'home' })
 }
 
-onMounted(() => {
-  // 预填的问题只用一次，刷新页面不再填回输入框。
-  if (route.query.q) history.replaceState(history.state, '', route.path)
-  load()
-})
+onMounted(load)
 </script>
 
 <template>

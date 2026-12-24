@@ -23,7 +23,7 @@ export async function loadMe() {
   } catch (e) {
     session.user = null
     // 连不上服务器或服务端出错时令牌仍有效，提示重试而不是让人重新登录。
-    session.offline = !(e instanceof HttpError && e.status >= 400 && e.status < 500)
+    session.offline = !(e instanceof HttpError && (e.status === 401 || e.status === 403))
   } finally {
     session.ready = true
   }
