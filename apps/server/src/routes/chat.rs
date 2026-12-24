@@ -1,6 +1,6 @@
 use crate::auth::CurrentUser;
 use crate::error::AppResult;
-use crate::{AppState, chat, providers, quota};
+use crate::{AppState, assistants, chat, providers, quota};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -17,6 +17,66 @@ pub async fn list(
     u: CurrentUser,
 ) -> AppResult<Json<Vec<api::Conversation>>> {
     Ok(Json(chat::list(&s, &u).await?))
+}
+
+pub async fn assistants(
+    State(s): State<AppState>,
+    u: CurrentUser,
+) -> AppResult<Json<Vec<api::Assistant>>> {
+    Ok(Json(assistants::list(&s, &u).await?))
+}
+
+pub async fn create_assistant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(i): Json<api::AssistantInput>,
+) -> AppResult<(StatusCode, Json<api::Assistant>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(assistants::create(&s, &u, &i).await?),
+    ))
+}
+
+pub async fn update_assistant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::AssistantInput>,
+) -> AppResult<Json<api::Assistant>> {
+    Ok(Json(assistants::update(&s, &u, id, &i).await?))
+}
+
+pub async fn delete_assistant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    assistants::delete(&s, &u, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 打开助手的当前话题，没有就建一个。
+pub async fn open_assistant(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Conversation>> {
+    let a = assistants::get(&s, &u, id).await?;
+    let conv = assistants::current_topic(&s, u.user.id, a.id).await?;
+    Ok(Json(chat::owned(&s, &u, conv).await?))
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    q: String,
+}
+
+pub async fn search(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Query(q): Query<SearchQuery>,
+) -> AppResult<Json<Vec<api::SearchHit>>> {
+    Ok(Json(assistants::search(&s, &u, &q.q).await?))
 }
 
 pub async fn create(

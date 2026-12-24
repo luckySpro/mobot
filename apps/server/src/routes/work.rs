@@ -62,6 +62,7 @@ pub async fn run_task(
 #[derive(Deserialize)]
 pub struct RunsQuery {
     task_id: Option<i64>,
+    assistant_id: Option<i64>,
     limit: Option<i64>,
 }
 
@@ -71,7 +72,7 @@ pub async fn list_runs(
     Query(q): Query<RunsQuery>,
 ) -> AppResult<Json<Vec<api::Run>>> {
     Ok(Json(
-        tasks::runs(&s, &u, q.task_id, q.limit.unwrap_or(100)).await?,
+        tasks::runs(&s, &u, q.task_id, q.assistant_id, q.limit.unwrap_or(100)).await?,
     ))
 }
 

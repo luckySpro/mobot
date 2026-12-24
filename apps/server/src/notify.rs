@@ -27,31 +27,10 @@ pub async fn notice(state: &AppState, conversation_id: i64, text: &str) -> AppRe
     Ok(())
 }
 
-/// 用户的“我的助手”主会话：没有就建一个，用于额度提醒等。
+/// 额度提醒等发到默认助手的当前话题。
 pub async fn user_notice(state: &AppState, user_id: i64, text: &str) -> AppResult<()> {
-    #[derive(sea_orm::FromQueryResult)]
-    struct R {
-        id: i64,
-    }
-    let c: Option<R> = sql::one(
-        &state.db.read,
-        "SELECT id FROM conversations WHERE user_id = ? AND kind = 'chat' ORDER BY updated_at DESC LIMIT 1",
-        vec![user_id.into()],
-    )
-    .await?;
-    let id = match c {
-        Some(c) => c.id,
-        None => {
-            let now = sql::now();
-            exec(
-                &state.db.write,
-                "INSERT INTO conversations (user_id, assistant, title, created_at, updated_at) VALUES (?, 'mo', '系统提醒', ?, ?)",
-                vec![user_id.into(), now.clone().into(), now.into()],
-            )
-            .await?
-            .last_insert_id() as i64
-        }
-    };
+    let aid = crate::assistants::primary_id(state, user_id).await?;
+    let id = crate::assistants::current_topic(state, user_id, aid).await?;
     notice(state, id, text).await
 }
 

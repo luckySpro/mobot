@@ -11,4 +11,8 @@ charged: number | null, created_at: string,
 /**
  * chat 对话 / result 定时结果 / notice 系统提醒
  */
-kind: string, run_id: number | null, };
+kind: string, run_id: number | null, 
+/**
+ * 定时结果所属的任务名。
+ */
+task_title: string | null, };

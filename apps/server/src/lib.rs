@@ -1,5 +1,6 @@
 //! mobot 服务：Axum 路由、认证、多用户与设置中心。
 
+pub mod assistants;
 pub mod auth;
 pub mod chat;
 pub mod crypto;

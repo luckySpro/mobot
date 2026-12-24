@@ -2,6 +2,7 @@
 //!
 //! 生成在后台任务里完成：浏览器断开也会把回答和用量记完，账本不会漏记。
 
+use crate::assistants;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult, field};
 use crate::llm::{self, Turn};
@@ -15,16 +16,10 @@ use sea_orm::{FromQueryResult, TransactionTrait};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// 内置助手的人设。
-pub fn system_prompt(_assistant: &str) -> &'static str {
-    // 1.1 只有小墨一个助手；技能与自定义助手在 1.2 加入。
-    "你是小墨，mobot 的通用助手。用用户使用的语言回答，先给结论，再给必要的细节；不确定的事直说不确定。"
-}
-
 #[derive(FromQueryResult)]
 struct ConvRow {
     id: i64,
-    assistant: String,
+    assistant_id: Option<i64>,
     title: String,
     last_message: Option<String>,
     updated_at: String,
@@ -45,7 +40,7 @@ fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
     let _ = &r.timezone;
     api::Conversation {
         id: r.id,
-        assistant: r.assistant,
+        assistant_id: r.assistant_id,
         title: r.title,
         last_message: r.last_message.map(|m| m.chars().take(80).collect()),
         updated_at: r.updated_at,
@@ -59,7 +54,7 @@ fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
     }
 }
 
-const CONV_SELECT: &str = "SELECT c.id, c.assistant, c.title, c.updated_at, c.kind, c.task_id, c.share_id,
+const CONV_SELECT: &str = "SELECT c.id, c.assistant_id, c.title, c.updated_at, c.kind, c.task_id, c.share_id,
     (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
     s.pay_mode AS share_pay_mode, t.schedule, t.timezone
     FROM conversations c
@@ -95,29 +90,47 @@ pub async fn owned(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<a
     r.map(|r| conv_dto(r, &dp)).ok_or(AppError::NotFound)
 }
 
+/// 新话题。当前话题还是空的就直接用它，避免攒下一堆空话题。
 pub async fn create(
     state: &AppState,
     user: &CurrentUser,
     req: &api::CreateConversationRequest,
 ) -> AppResult<api::Conversation> {
-    let assistant = req.assistant.as_deref().unwrap_or("mo");
-    if !matches!(assistant, "mo") {
-        return Err(field("assistant", "未知的助手"));
-    }
+    let aid = assistants::resolve(state, user.user.id, req.assistant_id).await?;
     let title = req
         .title
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .unwrap_or("新会话");
-    let now = sql::now();
-    let r = exec(
-        &state.db.write,
-        "INSERT INTO conversations (user_id, assistant, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        vec![user.user.id.into(), assistant.into(), title.chars().take(40).collect::<String>().into(), now.clone().into(), now.into()],
+        .map(|t| t.chars().take(40).collect::<String>());
+    let txn = state.db.write.begin().await?;
+    let empty = sql::scalar(
+        &txn,
+        "SELECT c.id AS v FROM assistants a JOIN conversations c ON c.id = a.current_conversation_id
+         WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)",
+        vec![aid.into()],
     )
     .await?;
-    owned(state, user, r.last_insert_id() as i64).await
+    let id = if empty > 0 && title.is_none() {
+        // 让“新话题”从现在开始：之前的定时结果留在上一个话题里。
+        exec(
+            &txn,
+            "UPDATE conversations SET created_at = ? WHERE id = ?",
+            vec![sql::now().into(), empty.into()],
+        )
+        .await?;
+        empty
+    } else {
+        assistants::new_topic(
+            &txn,
+            user.user.id,
+            aid,
+            title.as_deref().unwrap_or("新会话"),
+        )
+        .await?
+    };
+    txn.commit().await?;
+    owned(state, user, id).await
 }
 
 pub async fn delete(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<()> {
@@ -130,6 +143,12 @@ pub async fn delete(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<
     if r.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    exec(
+        &state.db.write,
+        "UPDATE assistants SET current_conversation_id = NULL WHERE current_conversation_id = ?",
+        vec![id.into()],
+    )
+    .await?;
     Ok(())
 }
 
@@ -147,6 +166,7 @@ struct MsgRow {
     created_at: String,
     kind: String,
     run_id: Option<i64>,
+    task_title: Option<String>,
 }
 
 fn msg_dto(r: MsgRow) -> api::Message {
@@ -171,10 +191,28 @@ fn msg_dto(r: MsgRow) -> api::Message {
         created_at: r.created_at,
         kind: r.kind,
         run_id: r.run_id,
+        task_title: r.task_title,
     }
 }
 
-const MSG_COLS: &str = "id, role, content, status, model, key_source, input_tokens, output_tokens, charged, created_at, kind, run_id";
+const MSG_COLS: &str = "id, role, content, status, model, key_source, input_tokens, output_tokens, charged, created_at, kind, run_id,
+    (SELECT t.title FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = run_id) AS task_title";
+
+/// 一个话题里能看到的消息：话题自己的，加上同一助手的定时任务在这个话题期间发来的结果和提醒。
+/// 任务仍有各自的会话保存完整记录，这里只是合并显示，不复制数据。参数顺序见 `timeline_args`。
+const TIMELINE: &str = "(m.conversation_id = ? OR (m.kind IN ('result', 'notice') AND EXISTS (
+    SELECT 1 FROM conversations topic JOIN conversations tc ON tc.assistant_id = topic.assistant_id
+    JOIN assistants a ON a.id = topic.assistant_id
+    WHERE topic.id = ? AND topic.kind = 'chat' AND tc.id = m.conversation_id AND tc.kind = 'task'
+      AND (m.created_at >= topic.created_at OR NOT EXISTS (
+        SELECT 1 FROM conversations p WHERE p.assistant_id = topic.assistant_id AND p.kind = 'chat' AND p.id < topic.id))
+      AND (topic.id = a.current_conversation_id OR m.created_at < COALESCE(
+        (SELECT MIN(n.created_at) FROM conversations n WHERE n.assistant_id = topic.assistant_id AND n.kind = 'chat' AND n.id > topic.id),
+        topic.updated_at)))))";
+
+fn timeline_args(conv: i64) -> Vec<sea_orm::Value> {
+    vec![conv.into(), conv.into()]
+}
 
 async fn message(state: &AppState, id: i64) -> AppResult<api::Message> {
     let r: Option<MsgRow> = one(
@@ -194,8 +232,8 @@ pub async fn messages(
     owned(state, user, conv).await?;
     let rows: Vec<MsgRow> = all(
         &state.db.read,
-        &format!("SELECT {MSG_COLS} FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 500) ORDER BY id"),
-        vec![conv.into()],
+        &format!("SELECT {MSG_COLS} FROM (SELECT m.* FROM messages m WHERE {TIMELINE} ORDER BY m.id DESC LIMIT 500) ORDER BY id"),
+        timeline_args(conv),
     )
     .await?;
     Ok(rows.into_iter().map(msg_dto).collect())
@@ -218,7 +256,8 @@ pub async fn send(
     let c = owned(state, user, conv).await?;
     // “/技能名 问题”：用该技能的说明作为本次的系统提示。
     let skill = crate::skills::from_message(state, user.user.id, content).await?;
-    let mut system = system_prompt(&c.assistant).to_owned();
+    let mut system = assistants::persona(state, c.assistant_id).await?;
+    system.push_str("用用户使用的语言回答，先给结论，再给必要的细节；不确定的事直说不确定。");
     let question = match &skill {
         Some((name, body, q)) => {
             system.push_str(&format!("\n\n这次按用户的技能“{name}”来做：\n{body}"));
@@ -242,8 +281,12 @@ pub async fn send(
     }
     let hist: Vec<H> = all(
         &state.db.read,
-        "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE conversation_id = ? AND status = 'done' AND kind != 'notice' ORDER BY id DESC LIMIT ?) ORDER BY id",
-        vec![conv.into(), history_n.into()],
+        &format!("SELECT role, content FROM (SELECT m.id, m.role, m.content FROM messages m WHERE {TIMELINE} AND m.status = 'done' AND m.kind != 'notice' ORDER BY m.id DESC LIMIT ?) ORDER BY id"),
+        {
+            let mut v = timeline_args(conv);
+            v.push(history_n.into());
+            v
+        },
     )
     .await?;
     let mut turns: Vec<Turn> = Vec::new();

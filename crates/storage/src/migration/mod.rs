@@ -6,6 +6,7 @@ mod m0001_init;
 mod m0002_llm;
 mod m0003_tasks;
 mod m0004_versions;
+mod m0005_assistants;
 
 pub struct Migrator;
 
@@ -17,6 +18,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0002_llm::Migration),
             Box::new(m0003_tasks::Migration),
             Box::new(m0004_versions::Migration),
+            Box::new(m0005_assistants::Migration),
         ]
     }
 }

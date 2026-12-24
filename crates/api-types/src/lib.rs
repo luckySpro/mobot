@@ -295,7 +295,9 @@ pub struct OwnKeyInput {
 pub struct Conversation {
     #[ts(type = "number")]
     pub id: i64,
-    pub assistant: String,
+    /// 所属助手；订阅会话不属于任何助手。
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: String,
     pub last_message: Option<String>,
     pub updated_at: String,
@@ -314,8 +316,69 @@ pub struct Conversation {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CreateConversationRequest {
-    pub assistant: Option<String>,
+    /// 不填用默认助手。
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AssistantState {
+    Idle,
+    /// 正在回复或运行任务。
+    Working,
+    /// 有启用中的任务最近一次运行失败。
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Assistant {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub avatar: String,
+    /// 职责说明，写进系统提示。
+    pub duty: String,
+    /// 默认助手，不能删除。
+    pub is_primary: bool,
+    /// 当前话题；还没聊过时为空。
+    #[ts(type = "number | null")]
+    pub conversation_id: Option<i64>,
+    pub last_message: Option<String>,
+    pub updated_at: String,
+    pub state: AssistantState,
+    /// 正在运行或失败的任务名。
+    pub state_task: Option<String>,
+    #[ts(type = "number")]
+    pub task_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AssistantInput {
+    pub name: String,
+    pub avatar: String,
+    pub duty: String,
+}
+
+/// 搜索命中：对话给 conversation_id，运行结果给 task_id 和 run_id。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchHit {
+    #[ts(type = "number | null")]
+    pub conversation_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub task_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub run_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
+    pub title: String,
+    pub snippet: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -365,6 +428,8 @@ pub struct Message {
     pub kind: String,
     #[ts(type = "number | null")]
     pub run_id: Option<i64>,
+    /// 定时结果所属的任务名。
+    pub task_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -529,6 +594,8 @@ pub enum ScheduleSpec {
 pub struct Task {
     #[ts(type = "number")]
     pub id: i64,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     #[ts(type = "number")]
     pub conversation_id: i64,
     pub title: String,
@@ -553,6 +620,10 @@ pub struct Task {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TaskInput {
+    /// 新建时不填用默认助手；修改时不填保持不变。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: String,
     pub prompt: String,
     #[ts(type = "number | null")]
@@ -582,6 +653,8 @@ pub struct Run {
     #[ts(type = "number")]
     pub task_id: i64,
     pub task_title: String,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub trigger: String,
     pub status: String,
     #[ts(type = "number")]

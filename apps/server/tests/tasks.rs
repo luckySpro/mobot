@@ -543,6 +543,14 @@ async fn copy_makes_an_independent_task() {
     assert_eq!(copy["title"], "每日早报（副本）");
     assert_eq!(copy["enabled"], false);
     assert_eq!(copy["skill_name"], "brief");
+    let (_, list) = t.call("GET", "/api/assistants", Some(&bob), None).await;
+    let mine = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == copy["assistant_id"])
+        .unwrap();
+    assert_eq!(mine["name"], "每日早报", "复制时新建一个助手");
     let (_, skills) = t.call("GET", "/api/skills", Some(&bob), None).await;
     assert_eq!(skills.as_array().unwrap().len(), 1);
 }
@@ -989,4 +997,261 @@ async fn skill_import_scans_and_trial_charges() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+async fn open(t: &T, token: &str, id: &Value) -> i64 {
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/assistants/{id}/open"),
+            Some(token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["id"].as_i64().unwrap()
+}
+
+#[tokio::test]
+async fn assistants_crud_and_privacy() {
+    let t = setup().await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    let (s, v) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v.as_array().unwrap().len(), 1, "自带一个默认助手");
+    assert_eq!(v[0]["name"], "小墨");
+    assert_eq!(v[0]["is_primary"], true);
+    let primary = v[0]["id"].clone();
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/assistants/{primary}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "默认助手不能删");
+
+    for bad in [
+        json!({"name": " ", "avatar": "yin", "duty": ""}),
+        json!({"name": "早报员", "avatar": "nope", "duty": ""}),
+    ] {
+        let (s, _) = t
+            .call("POST", "/api/assistants", Some(&alice), Some(bad))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (s, a) = t
+        .call(
+            "POST",
+            "/api/assistants",
+            Some(&alice),
+            Some(json!({"name": "早报员", "avatar": "yin", "duty": "挑三条新闻"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{a}");
+    let uri = format!("/api/assistants/{}", a["id"]);
+    let edit = json!({"name": "晚报员", "avatar": "yue", "duty": "挑两条新闻"});
+    let (s, v) = t.call("PUT", &uri, Some(&alice), Some(edit.clone())).await;
+    assert_eq!((s, &v["name"]), (StatusCode::OK, &json!("晚报员")));
+
+    // 别人看不到、改不了、删不了，也不能把任务或话题挂上去。
+    for (m, u, b) in [
+        ("PUT", uri.clone(), Some(edit)),
+        ("DELETE", uri.clone(), None),
+        ("POST", format!("{uri}/open"), None),
+    ] {
+        let (s, _) = t.call(m, &u, Some(&bob), b).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{m} {u}");
+    }
+    let mut body = daily("偷挂");
+    body["assistant_id"] = a["id"].clone();
+    let (s, _) = t.call("POST", "/api/tasks", Some(&bob), Some(body)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/conversations",
+            Some(&bob),
+            Some(json!({"assistant_id": a["id"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn task_results_show_up_in_the_assistants_topic() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let (_, a) = t
+        .call(
+            "POST",
+            "/api/assistants",
+            Some(&alice),
+            Some(json!({"name": "早报员", "avatar": "yin", "duty": "挑三条新闻"})),
+        )
+        .await;
+    let mut body = daily("早报");
+    body["assistant_id"] = a["id"].clone();
+    let task = t.task(&alice, body).await;
+    assert_eq!(task["assistant_id"], a["id"]);
+    let tid = task["id"].as_i64().unwrap();
+    let topic1 = open(&t, &alice, &a["id"]).await;
+    assert_eq!(
+        open(&t, &alice, &a["id"]).await,
+        topic1,
+        "重复打开是同一个话题"
+    );
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let m = t.messages(&alice, topic1).await;
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0]["kind"], "result");
+    assert_eq!(m[0]["task_title"], "早报");
+    // 默认助手的话题里没有别的助手的结果。
+    let (_, list) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    let primary = list[0]["id"].clone();
+    let home = open(&t, &alice, &primary).await;
+    assert!(t.messages(&alice, home).await.is_empty());
+
+    // 开新话题后，旧结果留在旧话题，新结果进新话题。
+    for (sql, id) in [
+        (
+            "UPDATE messages SET created_at = '2026-01-01T00:00:05Z' WHERE conversation_id = ?",
+            task["conversation_id"].as_i64().unwrap(),
+        ),
+        (
+            "UPDATE conversations SET created_at = '2026-01-01T00:00:00Z' WHERE id = ?",
+            topic1,
+        ),
+    ] {
+        sql::exec(&t.state.db.write, sql, vec![id.into()])
+            .await
+            .unwrap();
+    }
+    sql::exec(
+        &t.state.db.write,
+        "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, 'user', '旧话题的问题', '2026-01-01T00:00:06Z')",
+        vec![topic1.into()],
+    )
+    .await
+    .unwrap();
+    let (s, v) = t
+        .call(
+            "POST",
+            "/api/conversations",
+            Some(&alice),
+            Some(json!({"assistant_id": a["id"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let topic2 = v["id"].as_i64().unwrap();
+    assert_ne!(topic1, topic2);
+    assert_eq!(open(&t, &alice, &a["id"]).await, topic2);
+    assert!(t.messages(&alice, topic2).await.is_empty());
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.messages(&alice, topic2).await.len(), 1);
+    assert_eq!(t.messages(&alice, topic1).await.len(), 2, "旧话题不变");
+
+    // 删掉话题不影响任务；删掉助手后任务转给默认助手，还能运行。
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/conversations/{topic2}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_ne!(open(&t, &alice, &a["id"]).await, topic2);
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/assistants/{}", a["id"]),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = t
+        .call("GET", &format!("/api/tasks/{tid}"), Some(&alice), None)
+        .await;
+    assert_eq!(v["assistant_id"], primary);
+    assert_eq!(open(&t, &alice, &primary).await, home, "当前话题不被顶掉");
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, runs) = t
+        .call(
+            "GET",
+            &format!("/api/runs?assistant_id={primary}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(runs.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn failed_task_marks_its_assistant() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "fail").await;
+    t.setting(&admin, "runtime.max_retries", json!(0)).await;
+    let task = t.task(&alice, daily("早报")).await;
+    tasks::execute(&t.state, task["id"].as_i64().unwrap(), "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, v) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    assert_eq!(v[0]["state"], "failed");
+    assert_eq!(v[0]["state_task"], "早报");
+    let conv = open(&t, &alice, &v[0]["id"]).await;
+    let m = t.messages(&alice, conv).await;
+    assert!(
+        m[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("“早报”运行失败")
+    );
+}
+
+#[tokio::test]
+async fn search_finds_messages_and_results_of_own_account_only() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    tasks::execute(&t.state, task["id"].as_i64().unwrap(), "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, list) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    let conv = open(&t, &alice, &list[0]["id"]).await;
+    sql::exec(
+        &t.state.db.write,
+        "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, 'user', '一切都好吗', '2026-01-01T00:00:00Z')",
+        vec![conv.into()],
+    )
+    .await
+    .unwrap();
+    // “一切”
+    let uri = "/api/search?q=%E4%B8%80%E5%88%87";
+    let (s, v) = t.call("GET", uri, Some(&alice), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let hits = v.as_array().unwrap();
+    assert_eq!(hits.len(), 2, "对话和结果各一条，结果不重复：{v}");
+    assert_eq!(hits[0]["task_id"], task["id"]);
+    assert_eq!(hits[1]["conversation_id"], conv);
+    let (_, v) = t.call("GET", uri, Some(&bob), None).await;
+    assert!(v.as_array().unwrap().is_empty());
+    let (_, v) = t.call("GET", "/api/search?q=%25", Some(&alice), None).await;
+    assert!(v.as_array().unwrap().is_empty(), "% 不当通配符");
 }

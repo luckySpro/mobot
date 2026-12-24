@@ -46,6 +46,16 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/admin/settings/export", get(admin::export_settings))
         .route("/admin/settings/import", put(admin::import_settings))
+        .route(
+            "/assistants",
+            get(chat::assistants).post(chat::create_assistant),
+        )
+        .route(
+            "/assistants/{id}",
+            put(chat::update_assistant).delete(chat::delete_assistant),
+        )
+        .route("/assistants/{id}/open", post(chat::open_assistant))
+        .route("/search", get(chat::search))
         .route("/conversations", get(chat::list).post(chat::create))
         .route("/conversations/{id}", delete(chat::delete))
         .route(

@@ -3,6 +3,7 @@
 //! 去重：调度器用 `UPDATE … WHERE next_run_at = 旧值` 认领到期任务，同一个到期时间只会被认领一次；
 //! 手动运行时如果已有运行中的记录则拒绝。
 
+use crate::assistants;
 use crate::auth::CurrentUser;
 use crate::egress::Fetcher;
 use crate::error::{AppError, AppResult, field};
@@ -57,6 +58,7 @@ struct TaskRow {
     id: i64,
     user_id: i64,
     conversation_id: i64,
+    assistant_id: Option<i64>,
     title: String,
     prompt: String,
     skill_id: Option<i64>,
@@ -73,10 +75,10 @@ struct TaskRow {
     share_id: Option<i64>,
 }
 
-const TASK_SELECT: &str = "SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.skill_id,
+const TASK_SELECT: &str = "SELECT t.id, t.user_id, t.conversation_id, c.assistant_id, t.title, t.prompt, t.skill_id,
     k.name AS skill_name, k.body AS skill_body, t.schedule, t.timezone, t.enabled, t.use_web, t.notify_url,
     t.next_run_at, t.last_run_at, t.last_status, s.id AS share_id
-    FROM tasks t LEFT JOIN skills k ON k.id = t.skill_id LEFT JOIN shares s ON s.task_id = t.id";
+    FROM tasks t JOIN conversations c ON c.id = t.conversation_id LEFT JOIN skills k ON k.id = t.skill_id LEFT JOIN shares s ON s.task_id = t.id";
 
 fn mask_url(state: &AppState, stored: &str) -> Option<String> {
     if stored.is_empty() {
@@ -98,6 +100,7 @@ fn dto(state: &AppState, r: TaskRow) -> api::Task {
     });
     api::Task {
         id: r.id,
+        assistant_id: r.assistant_id,
         conversation_id: r.conversation_id,
         title: r.title,
         prompt: r.prompt,
@@ -226,13 +229,14 @@ pub async fn create(
     i: &api::TaskInput,
 ) -> AppResult<api::Task> {
     let v = validate(state, user, i).await?;
+    let aid = assistants::resolve(state, user.user.id, i.assistant_id).await?;
     let now = sql::now();
     let next = next_run(&v.schedule, &v.timezone, i.enabled, Timestamp::now());
     let txn = state.db.write.begin().await?;
     let conv = exec(
         &txn,
-        "INSERT INTO conversations (user_id, assistant, title, kind, created_at, updated_at) VALUES (?, 'mo', ?, 'task', ?, ?)",
-        vec![user.user.id.into(), v.title.clone().into(), now.clone().into(), now.clone().into()],
+        "INSERT INTO conversations (user_id, assistant_id, title, kind, created_at, updated_at) VALUES (?, ?, ?, 'task', ?, ?)",
+        vec![user.user.id.into(), aid.into(), v.title.clone().into(), now.clone().into(), now.clone().into()],
     )
     .await?
     .last_insert_id() as i64;
@@ -277,6 +281,10 @@ pub async fn update(
 ) -> AppResult<api::Task> {
     let cur = owned_row(state, user, id).await?;
     let v = validate(state, user, i).await?;
+    let aid = match i.assistant_id {
+        Some(a) => Some(assistants::resolve(state, user.user.id, Some(a)).await?),
+        None => cur.assistant_id,
+    };
     let next = next_run(&v.schedule, &v.timezone, i.enabled, Timestamp::now());
     let notify = v.notify.unwrap_or(cur.notify_url);
     let now = sql::now();
@@ -302,8 +310,8 @@ pub async fn update(
     .await?;
     exec(
         &state.db.write,
-        "UPDATE conversations SET title = ? WHERE id = ?",
-        vec![v.title.into(), cur.conversation_id.into()],
+        "UPDATE conversations SET title = ?, assistant_id = ? WHERE id = ?",
+        vec![v.title.into(), aid.into(), cur.conversation_id.into()],
     )
     .await?;
     get(state, user, id).await
@@ -369,6 +377,7 @@ struct RunRow {
     id: i64,
     task_id: i64,
     task_title: String,
+    assistant_id: Option<i64>,
     trigger: String,
     status: String,
     attempt: i64,
@@ -393,6 +402,7 @@ fn run_dto(r: RunRow) -> api::Run {
         id: r.id,
         task_id: r.task_id,
         task_title: r.task_title,
+        assistant_id: r.assistant_id,
         trigger: r.trigger,
         status: r.status,
         attempt: r.attempt,
@@ -418,18 +428,19 @@ pub async fn runs(
     state: &AppState,
     user: &CurrentUser,
     task_id: Option<i64>,
+    assistant_id: Option<i64>,
     limit: i64,
 ) -> AppResult<Vec<api::Run>> {
     let rows: Vec<RunRow> = all(
         &state.db.read,
-        "SELECT r.id, r.task_id, t.title AS task_title, r.trigger, r.status, r.attempt, r.model, r.pay_mode,
+        "SELECT r.id, r.task_id, t.title AS task_title, c.assistant_id, r.trigger, r.status, r.attempt, r.model, r.pay_mode,
                 r.input_tokens, r.output_tokens, r.cost, r.recipients, r.fetches, r.content, r.error,
                 r.started_at, r.finished_at, r.parent_id, r.instruction,
                 COALESCE(r.id = COALESCE(t.current_run_id, (SELECT MAX(x.id) FROM runs x WHERE x.task_id = t.id AND x.status = 'done')), 0) AS current
-         FROM runs r JOIN tasks t ON t.id = r.task_id
-         WHERE t.user_id = ? AND (? IS NULL OR r.task_id = ?)
+         FROM runs r JOIN tasks t ON t.id = r.task_id JOIN conversations c ON c.id = t.conversation_id
+         WHERE t.user_id = ? AND (? IS NULL OR r.task_id = ?) AND (? IS NULL OR c.assistant_id = ?)
          ORDER BY r.id DESC LIMIT ?",
-        vec![user.user.id.into(), task_id.into(), task_id.into(), limit.clamp(1, 500).into()],
+        vec![user.user.id.into(), task_id.into(), task_id.into(), assistant_id.into(), assistant_id.into(), limit.clamp(1, 500).into()],
     )
     .await?;
     Ok(rows.into_iter().map(run_dto).collect())
@@ -459,7 +470,7 @@ struct Recipient {
     portion: i64,
 }
 
-fn system_prompt(t: &TaskRow, use_web: bool) -> String {
+fn system_prompt(persona: &str, t: &TaskRow, use_web: bool) -> String {
     let now = schedule::tz(&t.timezone)
         .ok()
         .map(|z| {
@@ -470,7 +481,7 @@ fn system_prompt(t: &TaskRow, use_web: bool) -> String {
         })
         .unwrap_or_default();
     let mut s = format!(
-        "你是小墨，正在执行用户设定的定时任务“{}”。现在是 {now}，时区 {}。\n\
+        "{persona}\n现在正在执行用户设定的定时任务“{}”。现在是 {now}，时区 {}。\n\
          直接给出这次的结果，适合在手机上阅读：先给结论，再分点列细节；不要寒暄，不要反问。",
         t.title, t.timezone
     );
@@ -742,7 +753,8 @@ pub async fn execute(
         }
         _ => None,
     };
-    let mut system = system_prompt(&t, use_web);
+    let persona = assistants::persona(state, t.assistant_id).await?;
+    let mut system = system_prompt(&persona, &t, use_web);
     if sandbox.is_some() {
         system.push_str("\n技能自带的脚本可以用 run_script 工具在沙箱里运行（没有网络）。");
     }
@@ -991,12 +1003,12 @@ async fn fail(
         vec![sql::now().into(), t.id.into()],
     )
     .await?;
-    let text = format!("这次运行失败了：{err}");
+    let text = format!("“{}”运行失败：{err}", t.title);
     notify::notice(state, t.conversation_id, &text).await?;
     if !t.notify_url.is_empty()
         && let Ok(url) = state.crypto.decrypt(&t.notify_url)
     {
-        notify::webhook(state, &url, "", &format!("【{}】{text}", t.title)).await;
+        notify::webhook(state, &url, "", &&text).await;
     }
     Ok(())
 }
@@ -1165,7 +1177,7 @@ pub async fn revise(
     if cost > 0 {
         low_balance_notice(state, user.user.id, before).await;
     }
-    runs(state, user, Some(base.task_id), 500)
+    runs(state, user, Some(base.task_id), None, 500)
         .await?
         .into_iter()
         .find(|r| r.id == new_id)

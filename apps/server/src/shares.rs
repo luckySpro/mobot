@@ -287,7 +287,7 @@ pub async fn subscribe(
     let txn = state.db.write.begin().await?;
     let conv = exec(
         &txn,
-        "INSERT INTO conversations (user_id, assistant, title, kind, share_id, created_at, updated_at) VALUES (?, 'mo', ?, 'subscription', ?, ?, ?)",
+        "INSERT INTO conversations (user_id, title, kind, share_id, created_at, updated_at) VALUES (?, ?, 'subscription', ?, ?, ?)",
         vec![user.user.id.into(), r.title.clone().into(), id.into(), now.clone().into(), now.clone().into()],
     )
     .await?
@@ -335,7 +335,7 @@ pub async fn subscribe(
     chat::owned(state, user, conv).await
 }
 
-/// 复制成自己的任务：之后可以随意修改，单独运行、自己付费。
+/// 复制成自己的助手：新建一个助手并把任务放在它名下，之后随意修改，单独运行、自己付费。
 pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Task> {
     let r = get_row(state, user.user.id, id).await?;
     if !r.enabled && r.owner_id != user.user.id {
@@ -377,10 +377,26 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
     let spec: api::ScheduleSpec =
         serde_json::from_value(serde_json::to_value(&sched).unwrap_or_default())
             .map_err(|e| AppError::Internal(e.into()))?;
+    let desc = if r.description.trim().is_empty() {
+        &r.title
+    } else {
+        &r.description
+    };
+    let assistant = crate::assistants::create(
+        state,
+        user,
+        &api::AssistantInput {
+            name: r.title.trim().chars().take(20).collect(),
+            avatar: "yun".into(),
+            duty: desc.chars().take(2000).collect(),
+        },
+    )
+    .await?;
     tasks::create(
         state,
         user,
         &api::TaskInput {
+            assistant_id: Some(assistant.id),
             title: format!("{}（副本）", r.title).chars().take(40).collect(),
             prompt: t.prompt,
             skill_id,
