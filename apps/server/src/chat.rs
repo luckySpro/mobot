@@ -4,6 +4,8 @@
 
 use crate::assistants;
 use crate::auth::CurrentUser;
+use crate::chat_tools::{self, ChatTools};
+use crate::egress::Fetcher;
 use crate::error::{AppError, AppResult, field};
 use crate::llm::{self, Turn};
 use crate::providers::{self, Route};
@@ -11,10 +13,12 @@ use crate::quota::{self, UsageRecord};
 use crate::sql::{self, all, exec, one};
 use crate::{AppState, settings};
 use mobot_api_types as api;
-use mobot_core::quota as rules;
 use sea_orm::{FromQueryResult, TransactionTrait};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[derive(FromQueryResult)]
 struct ConvRow {
@@ -167,6 +171,9 @@ struct MsgRow {
     kind: String,
     run_id: Option<i64>,
     task_title: Option<String>,
+    cards: String,
+    steps: String,
+    stopped: bool,
 }
 
 fn msg_dto(r: MsgRow) -> api::Message {
@@ -192,11 +199,14 @@ fn msg_dto(r: MsgRow) -> api::Message {
         kind: r.kind,
         run_id: r.run_id,
         task_title: r.task_title,
+        cards: serde_json::from_str(&r.cards).unwrap_or_default(),
+        steps: serde_json::from_str(&r.steps).unwrap_or_default(),
+        stopped: r.stopped,
     }
 }
 
 const MSG_COLS: &str = "id, role, content, status, model, key_source, input_tokens, output_tokens, charged, created_at, kind, run_id,
-    (SELECT t.title FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = run_id) AS task_title";
+    cards, steps, stopped, (SELECT t.title FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = run_id) AS task_title";
 
 /// 一个话题里能看到的消息：话题自己的，加上同一助手的定时任务在这个话题期间发来的结果和提醒。
 /// 任务仍有各自的会话保存完整记录，这里只是合并显示，不复制数据。参数顺序见 `timeline_args`。
@@ -214,7 +224,7 @@ fn timeline_args(conv: i64) -> Vec<sea_orm::Value> {
     vec![conv.into(), conv.into()]
 }
 
-async fn message(state: &AppState, id: i64) -> AppResult<api::Message> {
+pub async fn message(state: &AppState, id: i64) -> AppResult<api::Message> {
     let r: Option<MsgRow> = one(
         &state.db.write,
         &format!("SELECT {MSG_COLS} FROM messages WHERE id = ?"),
@@ -245,6 +255,7 @@ pub async fn send(
     user: &CurrentUser,
     conv: i64,
     content: &str,
+    timezone: Option<&str>,
 ) -> AppResult<mpsc::Receiver<api::ChatEvent>> {
     let content = content.trim();
     if content.is_empty() {
@@ -273,15 +284,39 @@ pub async fn send(
     let max_tokens = settings::get_i64(state, "models.max_output_tokens").await?;
     let timeout = settings::get_i64(state, "models.request_timeout_secs").await?;
 
+    let timezone = match timezone.filter(|z| mobot_core::schedule::tz(z).is_ok()) {
+        Some(z) => z.to_owned(),
+        None => settings::get_string(state, "runtime.default_timezone").await?,
+    };
+    let max_fetches = settings::get_i64(state, "egress.max_fetches").await?.max(0) as u32;
+    let fetcher = if max_fetches > 0 {
+        let mut f = Fetcher::new(state, user.user.id, None, max_fetches, true);
+        f.deduct = route.deduct;
+        f.payers = vec![user.user.id];
+        f.load_names().await;
+        Some(f)
+    } else {
+        None
+    };
+    system.push_str(&chat_tools::guide(
+        fetcher.is_some(),
+        &chat_tools::local_now(&timezone),
+        &timezone,
+    ));
+
+    // 上一条还在生成就先停下它，这样下面读到的历史包含它已说出的部分。
+    let guard = state.replies.begin(conv).await;
+
     // 历史：只带已完成的消息，保持 user/assistant 交替从 user 开始。
     #[derive(FromQueryResult)]
     struct H {
         role: String,
         content: String,
+        cards: String,
     }
     let hist: Vec<H> = all(
         &state.db.read,
-        &format!("SELECT role, content FROM (SELECT m.id, m.role, m.content FROM messages m WHERE {TIMELINE} AND m.status = 'done' AND m.kind != 'notice' ORDER BY m.id DESC LIMIT ?) ORDER BY id"),
+        &format!("SELECT role, content, cards FROM (SELECT m.id, m.role, m.content, m.cards FROM messages m WHERE {TIMELINE} AND m.status = 'done' AND m.kind != 'notice' AND (m.content != '' OR m.cards != '[]') ORDER BY m.id DESC LIMIT ?) ORDER BY id"),
         {
             let mut v = timeline_args(conv);
             v.push(history_n.into());
@@ -290,7 +325,8 @@ pub async fn send(
     )
     .await?;
     let mut turns: Vec<Turn> = Vec::new();
-    for h in hist {
+    for mut h in hist {
+        h.content.push_str(&chat_tools::cards_note(&h.cards));
         let role = if h.role == "user" {
             "user"
         } else {
@@ -374,9 +410,80 @@ pub async fn send(
         turns,
         max_tokens,
         timeout: Duration::from_secs(timeout.max(10) as u64),
+        tools: ChatTools {
+            state: state.clone(),
+            user: user.clone(),
+            assistant_id: c.assistant_id,
+            timezone,
+            fetcher,
+            cards: Mutex::default(),
+            steps: Mutex::default(),
+            tx: tx.clone(),
+        },
+        max_steps: max_fetches + 4,
+        guard,
     };
     tokio::spawn(job.run(tx));
     Ok(rx)
+}
+
+/// 登记正在生成的回答，每个会话同时最多一条。
+#[derive(Clone, Default)]
+pub struct Replies(Arc<Mutex<HashMap<i64, Active>>>);
+
+struct Active {
+    stop: watch::Sender<bool>,
+    /// 回答收尾后随 `ReplyGuard` 一起关闭。
+    done: watch::Receiver<()>,
+}
+
+struct ReplyGuard {
+    replies: Replies,
+    conv: i64,
+    stop: watch::Receiver<bool>,
+    _done: watch::Sender<()>,
+}
+
+impl Drop for ReplyGuard {
+    fn drop(&mut self) {
+        self.replies.lock().remove(&self.conv);
+    }
+}
+
+impl Replies {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Active>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 停下该会话正在生成的回答，并等它把已有内容和用量记完。
+    pub async fn stop(&self, conv: i64) {
+        let done = self.lock().get(&conv).map(|a| {
+            let _ = a.stop.send(true);
+            a.done.clone()
+        });
+        if let Some(mut done) = done {
+            // 发送端关闭即收尾完成。
+            while done.changed().await.is_ok() {}
+        }
+    }
+
+    /// 开始新回答；上一条还没说完就先停下它（用户中途补充了要求）。
+    async fn begin(&self, conv: i64) -> ReplyGuard {
+        loop {
+            self.stop(conv).await;
+            if let Entry::Vacant(e) = self.lock().entry(conv) {
+                let (stop, stop_rx) = watch::channel(false);
+                let (done_tx, done) = watch::channel(());
+                e.insert(Active { stop, done });
+                return ReplyGuard {
+                    replies: self.clone(),
+                    conv,
+                    stop: stop_rx,
+                    _done: done_tx,
+                };
+            }
+        }
+    }
 }
 
 struct Job {
@@ -388,25 +495,34 @@ struct Job {
     turns: Vec<Turn>,
     max_tokens: i64,
     timeout: Duration,
+    tools: ChatTools,
+    max_steps: u32,
+    guard: ReplyGuard,
 }
 
 impl Job {
     async fn run(self, tx: mpsc::Sender<api::ChatEvent>) {
-        let tx2 = tx.clone();
-        let result = llm::stream_chat(
-            &self.state.http,
-            &self.route.target,
-            &self.system,
-            &self.turns,
-            self.max_tokens,
-            self.timeout,
-            |d| {
-                // 浏览器断开时发送失败，忽略即可，生成继续。
-                let _ = tx2.try_send(api::ChatEvent::Delta { text: d.to_owned() });
-            },
-        )
-        .await;
-        let ev = match self.finish(result).await {
+        let mut progress = llm::Progress::default();
+        let mut stop = self.guard.stop.clone();
+        let result = tokio::select! {
+            r = llm::converse(
+                &self.state.http,
+                &self.route.target,
+                &self.system,
+                &self.turns,
+                self.max_tokens,
+                self.timeout,
+                &self.tools,
+                self.max_steps,
+                &mut progress,
+                |d| {
+                    // 浏览器断开时发送失败，忽略即可，生成继续。
+                    let _ = tx.try_send(api::ChatEvent::Delta { text: d.to_owned() });
+                },
+            ) => r.map(|()| false),
+            _ = stop.wait_for(|s| *s) => Ok(true),
+        };
+        let ev = match self.finish(result, progress).await {
             Ok(ev) => ev,
             Err(e) => {
                 tracing::error!(error = ?e, message_id = self.asst_id, "记录回答失败");
@@ -416,35 +532,27 @@ impl Job {
                 }
             }
         };
+        // 先放开会话再发最后一个事件：浏览器可能已经不在读了。
+        drop(self);
         let _ = tx.send(ev).await;
     }
 
+    /// `result` 为 `Ok(true)` 表示被用户停下：已生成的内容保留，用量照记。
     async fn finish(
         &self,
-        result: Result<(String, Option<llm::Usage>), llm::LlmError>,
+        result: Result<bool, llm::LlmError>,
+        progress: llm::Progress,
     ) -> AppResult<api::ChatEvent> {
         let st = &self.state;
+        let take = |r: Result<String, serde_json::Error>| r.unwrap_or_else(|_| "[]".into());
+        let steps = take(serde_json::to_string(&*lock(&self.tools.steps)));
         match result {
-            Ok((text, usage)) => {
-                let (u, estimated) = match usage {
-                    Some(u) => (u, false),
-                    None => {
-                        let input: i64 = self
-                            .turns
-                            .iter()
-                            .map(|t| rules::estimate_tokens(&t.content))
-                            .sum::<i64>()
-                            + rules::estimate_tokens(&self.system);
-                        (
-                            llm::Usage {
-                                input,
-                                output: rules::estimate_tokens(&text),
-                                cached: 0,
-                            },
-                            true,
-                        )
-                    }
-                };
+            Ok(stopped) => {
+                let (mut text, u, estimated) = progress.finish();
+                let cards = lock(&self.tools.cards).clone();
+                if text.trim().is_empty() && cards.is_empty() && !stopped {
+                    text = "模型没有返回内容，请换个说法再试。".into();
+                }
                 let txn = st.db.write.begin().await?;
                 let charged = quota::record_usage(
                     &txn,
@@ -464,8 +572,18 @@ impl Job {
                 .await?;
                 exec(
                     &txn,
-                    "UPDATE messages SET content = ?, status = 'done', input_tokens = ?, output_tokens = ?, charged = ? WHERE id = ?",
-                    vec![text.into(), u.input.into(), u.output.into(), charged.into(), self.asst_id.into()],
+                    "UPDATE messages SET content = ?, status = 'done', input_tokens = ?, output_tokens = ?, charged = ?,
+                                         cards = ?, steps = ?, stopped = ? WHERE id = ?",
+                    vec![
+                        text.into(),
+                        u.input.into(),
+                        u.output.into(),
+                        charged.into(),
+                        take(serde_json::to_string(&cards)).into(),
+                        steps.into(),
+                        stopped.into(),
+                        self.asst_id.into(),
+                    ],
                 )
                 .await?;
                 txn.commit().await?;
@@ -476,11 +594,11 @@ impl Job {
             }
             Err(e) => {
                 tracing::warn!(error = %e, model = %self.route.target.model, "模型调用失败");
-                // 失败不扣额度：厂商没有给出 usage，也就没有可核对的用量。
+                // 失败不扣额度。
                 exec(
                     &st.db.write,
-                    "UPDATE messages SET content = ?, status = 'error', charged = 0 WHERE id = ?",
-                    vec![e.to_string().into(), self.asst_id.into()],
+                    "UPDATE messages SET content = ?, status = 'error', charged = 0, steps = ? WHERE id = ?",
+                    vec![e.to_string().into(), steps.into(), self.asst_id.into()],
                 )
                 .await?;
                 Ok(api::ChatEvent::Error {
@@ -490,6 +608,10 @@ impl Job {
             }
         }
     }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 服务重启时把卡在 streaming 的回答标记为中断。

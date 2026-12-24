@@ -160,6 +160,20 @@ struct Valid {
     notify: Option<String>,
 }
 
+/// 只校验不保存，返回规范化后的规则和说明文字；对话里提议建任务时用。
+pub async fn check(
+    state: &AppState,
+    user: &CurrentUser,
+    i: &api::TaskInput,
+) -> AppResult<(api::ScheduleSpec, String)> {
+    let v = validate(state, user, i).await?;
+    if next_run(&v.schedule, &v.timezone, true, Timestamp::now()).is_none() {
+        return Err(field("schedule", "这个时间已经过去了"));
+    }
+    let text = describe(&serde_json::to_string(&v.schedule).unwrap_or_default());
+    Ok((schedule_to_spec(v.schedule), text))
+}
+
 async fn validate(state: &AppState, user: &CurrentUser, i: &api::TaskInput) -> AppResult<Valid> {
     let title = i.title.trim();
     if title.is_empty() || title.chars().count() > 40 {

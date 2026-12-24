@@ -1,6 +1,6 @@
 use crate::auth::CurrentUser;
 use crate::error::AppResult;
-use crate::{AppState, assistants, chat, providers, quota};
+use crate::{AppState, assistants, chat, chat_tools, providers, quota};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -111,11 +111,12 @@ pub async fn send(
     Path(id): Path<i64>,
     Json(req): Json<api::SendMessageRequest>,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let rx = chat::send(&s, &u, id, &req.content).await?;
+    let rx = chat::send(&s, &u, id, &req.content, req.timezone.as_deref()).await?;
     let stream = ReceiverStream::new(rx).map(|ev| {
         let name = match &ev {
             api::ChatEvent::Start { .. } => "start",
             api::ChatEvent::Delta { .. } => "delta",
+            api::ChatEvent::Step { .. } => "step",
             api::ChatEvent::Done { .. } => "done",
             api::ChatEvent::Error { .. } => "error",
         };
@@ -125,6 +126,27 @@ pub async fn send(
             .unwrap_or_else(|_| Event::default().event("error").data("{}")))
     });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+/// 停下正在生成的回答；没有在生成时什么也不做。
+pub async fn stop(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    chat::owned(&s, &u, id).await?;
+    s.replies.stop(id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 处理回答里的确认卡片。
+pub async fn card(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((id, index)): Path<(i64, usize)>,
+    Json(a): Json<api::CardAction>,
+) -> AppResult<Json<api::Message>> {
+    Ok(Json(chat_tools::act(&s, &u, id, index, &a).await?))
 }
 
 #[derive(Deserialize)]

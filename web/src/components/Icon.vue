@@ -35,6 +35,7 @@ const paths: Record<string, string> = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   chat: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
   right: '<path d="m9 5 7 7-7 7"/>',
 }
 defineProps<{ name: string; size?: number }>()

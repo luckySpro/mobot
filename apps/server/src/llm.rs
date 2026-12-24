@@ -1,9 +1,10 @@
 //! 模型调用：OpenAI Chat Completions（及兼容接口）与 Anthropic Messages，统一为流式文本 + usage。
 //!
-//! 只做“发一轮、收文本”这一件事；工具调用循环在后续切片接入。
+//! 对话用 `converse`（流式，可调用工具，可中途停下）；定时任务用 `complete`（非流式）。
 
 use futures_util::StreamExt;
 use mobot_api_types::ProviderKind;
+use mobot_core::quota::estimate_tokens;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::time::Duration;
@@ -139,15 +140,11 @@ pub fn check_base_url(url: &str, allow_private: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn body(t: &Target, system: &str, turns: &[Turn], max_tokens: i64) -> Value {
-    let msgs: Vec<Value> = turns
-        .iter()
-        .map(|m| json!({ "role": m.role, "content": m.content }))
-        .collect();
-    match t.kind {
+fn body(t: &Target, system: &str, msgs: &[Value], specs: &[ToolSpec], max_tokens: i64) -> Value {
+    let mut b = match t.kind {
         ProviderKind::Openai => {
             let mut all = vec![json!({ "role": "system", "content": system })];
-            all.extend(msgs);
+            all.extend_from_slice(msgs);
             json!({
                 "model": t.model,
                 "messages": all,
@@ -163,7 +160,21 @@ fn body(t: &Target, system: &str, turns: &[Turn], max_tokens: i64) -> Value {
             "stream": true,
             "max_tokens": max_tokens,
         }),
+    };
+    if !specs.is_empty() {
+        b["tools"] = tools_json(t.kind, specs);
     }
+    b
+}
+
+fn tools_json(kind: ProviderKind, specs: &[ToolSpec]) -> Value {
+    specs
+        .iter()
+        .map(|s| match kind {
+            ProviderKind::Openai => json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.parameters}}),
+            ProviderKind::Anthropic => json!({"name": s.name, "description": s.description, "input_schema": s.parameters}),
+        })
+        .collect()
 }
 
 fn error_message(body: &str) -> String {
@@ -177,21 +188,20 @@ fn error_message(body: &str) -> String {
     msg.chars().take(300).collect()
 }
 
-/// 流式对话。每收到一段文本调用一次 `on_delta`；返回完整文本和 usage（厂商没给时为 `None`）。
-pub async fn stream_chat(
+/// 流式发一轮，结果留在 `parser` 里；中途被取消时已收到的文本也还在。
+async fn stream_step(
     http: &reqwest::Client,
     t: &Target,
-    system: &str,
-    turns: &[Turn],
-    max_tokens: i64,
+    body: &Value,
     timeout: Duration,
+    parser: &mut Parser,
     mut on_delta: impl FnMut(&str),
-) -> Result<(String, Option<Usage>), LlmError> {
+) -> Result<(), LlmError> {
     let fut = async {
         let mut req = http
             .post(endpoint(t))
             .header("content-type", "application/json")
-            .json(&body(t, system, turns, max_tokens));
+            .json(body);
         req = match t.kind {
             ProviderKind::Openai => req.bearer_auth(&t.api_key),
             ProviderKind::Anthropic => req
@@ -217,43 +227,210 @@ pub async fn stream_chat(
                 },
             });
         }
-        let mut parser = Parser::new(t.kind);
         let mut stream = res.bytes_stream();
-        let mut buf = String::new();
+        // 按字节攒够一个完整事件再解码：一个汉字可能被拆在两个数据块里。
+        let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| LlmError::Network(e.without_url().to_string()))?;
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            buf = buf.replace("\r\n", "\n");
-            while let Some(pos) = buf.find("\n\n") {
-                let event: String = buf.drain(..pos + 2).collect();
-                if let Some(d) = parser.feed(&event)? {
+            buf.extend(chunk.iter().filter(|b| **b != b'\r'));
+            while let Some(pos) = buf.windows(2).position(|w| w == b"\n\n") {
+                let event: Vec<u8> = buf.drain(..pos + 2).collect();
+                if let Some(d) = parser.feed(&String::from_utf8_lossy(&event))? {
                     on_delta(&d);
                 }
                 if parser.finished {
-                    break;
+                    return Ok(());
                 }
             }
-            if parser.finished {
-                break;
-            }
         }
-        if !buf.trim().is_empty()
-            && let Some(d) = parser.feed(&buf)?
+        let rest = String::from_utf8_lossy(&buf);
+        if !rest.trim().is_empty()
+            && let Some(d) = parser.feed(&rest)?
         {
             on_delta(&d);
         }
-        let usage = parser.usage();
-        Ok((parser.text, usage))
+        Ok(())
     };
     tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| LlmError::Timeout)?
 }
 
+fn plain_msgs(turns: &[Turn]) -> Vec<Value> {
+    turns
+        .iter()
+        .map(|m| json!({ "role": m.role, "content": m.content }))
+        .collect()
+}
+
+/// 流式发一轮，不带工具。返回完整文本和 usage（厂商没给时为 `None`）。
+pub async fn stream_chat(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    turns: &[Turn],
+    max_tokens: i64,
+    timeout: Duration,
+) -> Result<(String, Option<Usage>), LlmError> {
+    let mut parser = Parser::new(t.kind);
+    let b = body(t, system, &plain_msgs(turns), &[], max_tokens);
+    stream_step(http, t, &b, timeout, &mut parser, |_| {}).await?;
+    let usage = parser.usage();
+    Ok((parser.text, usage))
+}
+
+/// 一次回答的进度。放在调用方手里，中途停下时已生成的文本和用量不会丢。
+#[derive(Default)]
+pub struct Progress {
+    done_text: String,
+    usage: Usage,
+    /// 有任意一轮厂商没给 usage、按字数估算。
+    pub estimated: bool,
+    /// 正在进行的一轮，以及它的输入估算。
+    current: Option<(Parser, i64)>,
+}
+
+impl Progress {
+    fn close_step(&mut self) -> Option<Parser> {
+        let (p, input) = self.current.take()?;
+        let u = p.usage().unwrap_or_else(|| {
+            self.estimated = true;
+            let args: i64 = p.calls.iter().map(|c| estimate_tokens(&c.args)).sum();
+            Usage {
+                input,
+                output: estimate_tokens(&p.text) + args,
+                cached: 0,
+            }
+        });
+        self.usage.input += u.input;
+        self.usage.output += u.output;
+        self.usage.cached += u.cached;
+        push_paragraph(&mut self.done_text, &p.text);
+        Some(p)
+    }
+
+    /// 收尾：没跑完的那一轮按已收到的内容估算用量。
+    pub fn finish(mut self) -> (String, Usage, bool) {
+        // 中途停下时厂商给的 usage 可能只有开头，不可信，改用估算。
+        if let Some((p, _)) = &mut self.current
+            && !p.finished
+        {
+            p.input = None;
+        }
+        self.close_step();
+        (self.done_text, self.usage, self.estimated)
+    }
+}
+
+fn push_paragraph(all: &mut String, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if !all.is_empty() {
+        all.push_str("\n\n");
+    }
+    all.push_str(text);
+}
+
+/// 流式对话：模型要调用工具就执行后继续，最多 `max_steps` 轮工具。
+#[allow(clippy::too_many_arguments)]
+pub async fn converse(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    turns: &[Turn],
+    max_tokens: i64,
+    timeout: Duration,
+    tools: &dyn Tools,
+    max_steps: u32,
+    progress: &mut Progress,
+    mut on_delta: impl FnMut(&str),
+) -> Result<(), LlmError> {
+    let mut msgs = plain_msgs(turns);
+    let mut specs = tools.specs();
+    let mut input: i64 = turns
+        .iter()
+        .map(|x| estimate_tokens(&x.content))
+        .sum::<i64>()
+        + estimate_tokens(system);
+    let mut step = 0;
+    loop {
+        if step >= max_steps {
+            // 最后一轮不再给工具，让模型用已有信息作答。
+            msgs.push(json!({"role": "user", "content": "（系统提示：工具次数已用完，请根据已有信息直接回答。）"}));
+        }
+        let b = body(t, system, &msgs, &specs, max_tokens);
+        let mut gap = !progress.done_text.is_empty();
+        let (parser, _) = progress.current.insert((Parser::new(t.kind), input));
+        let res = stream_step(http, t, &b, timeout, parser, |d| {
+            if std::mem::take(&mut gap) {
+                on_delta("\n\n");
+            }
+            on_delta(d);
+        })
+        .await;
+        if let Err(e) = res {
+            // 有些兼容接口不支持工具，直接报参数错误：退回普通对话。
+            if step == 0
+                && !specs.is_empty()
+                && matches!(
+                    e,
+                    LlmError::Http {
+                        status: 400 | 404 | 422 | 501,
+                        ..
+                    }
+                )
+            {
+                tracing::warn!(error = %e, model = %t.model, "模型接口可能不支持工具，改为不带工具重试");
+                specs.clear();
+                progress.current = None;
+                continue;
+            }
+            return Err(e);
+        }
+        let Some(p) = progress.close_step() else {
+            return Ok(());
+        };
+        if p.calls.is_empty() || step >= max_steps {
+            return Ok(());
+        }
+        step += 1;
+        input += estimate_tokens(&p.text);
+        let mut outs = Vec::with_capacity(p.calls.len());
+        for c in &p.calls {
+            let raw = if c.args.trim().is_empty() {
+                "{}"
+            } else {
+                &c.args
+            };
+            let out = match serde_json::from_str::<Value>(raw) {
+                Ok(args) => tools.call(&c.name, &args).await,
+                Err(_) => "参数不是合法的 JSON，请重试".into(),
+            };
+            input += estimate_tokens(raw) + estimate_tokens(&out);
+            outs.push(out);
+        }
+        p.push_round(&mut msgs, outs);
+    }
+}
+
+/// 模型要求的一次工具调用；参数是分段收到的 JSON 文本。
+#[derive(Default)]
+struct ToolCall {
+    /// 流里的序号，用来把后续片段拼到同一个调用上。
+    index: Option<i64>,
+    id: String,
+    name: String,
+    args: String,
+}
+
 /// 把一个 SSE 事件块解析成文本增量。
 struct Parser {
     kind: ProviderKind,
     text: String,
+    /// 部分兼容接口（思考模型）要求在工具轮里原样带回。
+    reasoning: String,
+    calls: Vec<ToolCall>,
     input: Option<i64>,
     output: Option<i64>,
     cached: i64,
@@ -265,10 +442,89 @@ impl Parser {
         Parser {
             kind,
             text: String::new(),
+            reasoning: String::new(),
+            calls: vec![],
             input: None,
             output: None,
             cached: 0,
             finished: false,
+        }
+    }
+
+    /// 把这一轮的工具调用和执行结果接到消息列表后面。
+    fn push_round(&self, msgs: &mut Vec<Value>, outs: Vec<String>) {
+        let args = |c: &ToolCall| serde_json::from_str::<Value>(&c.args).unwrap_or(json!({}));
+        match self.kind {
+            ProviderKind::Openai => {
+                let calls: Vec<Value> = self
+                    .calls
+                    .iter()
+                    .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": args(c).to_string()}}))
+                    .collect();
+                let mut m = json!({"role": "assistant", "content": self.text, "tool_calls": calls});
+                if !self.reasoning.is_empty() {
+                    m["reasoning_content"] = json!(self.reasoning);
+                }
+                msgs.push(m);
+                for (c, out) in self.calls.iter().zip(outs) {
+                    msgs.push(json!({"role": "tool", "tool_call_id": c.id, "content": out}));
+                }
+            }
+            ProviderKind::Anthropic => {
+                let mut blocks = vec![];
+                if !self.text.trim().is_empty() {
+                    blocks.push(json!({"type": "text", "text": self.text}));
+                }
+                let mut results = vec![];
+                for (c, out) in self.calls.iter().zip(outs) {
+                    blocks.push(
+                        json!({"type": "tool_use", "id": c.id, "name": c.name, "input": args(c)}),
+                    );
+                    results
+                        .push(json!({"type": "tool_result", "tool_use_id": c.id, "content": out}));
+                }
+                msgs.push(json!({"role": "assistant", "content": blocks}));
+                msgs.push(json!({"role": "user", "content": results}));
+            }
+        }
+    }
+
+    fn feed_openai_calls(&mut self, delta: &Value) {
+        for (n, c) in delta["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let id = c["id"].as_str().filter(|x| !x.is_empty());
+            let index = c["index"].as_i64();
+            let pos = match index {
+                Some(_) => self.calls.iter().position(|x| x.index == index),
+                // 少数兼容接口不给序号：带 id 的是新调用，不带的接在最后一个后面。
+                None if id.is_none() => self.calls.len().checked_sub(1),
+                None => None,
+            };
+            let pos = pos.unwrap_or_else(|| {
+                self.calls.push(ToolCall {
+                    index,
+                    id: format!("call_{}_{n}", self.calls.len()),
+                    ..Default::default()
+                });
+                self.calls.len() - 1
+            });
+            let call = &mut self.calls[pos];
+            if let Some(id) = id {
+                call.id = id.to_owned();
+            }
+            let f = &c["function"];
+            if let Some(name) = f["name"].as_str().filter(|x| !x.is_empty()) {
+                call.name = name.to_owned();
+            }
+            match &f["arguments"] {
+                Value::String(a) => call.args.push_str(a),
+                o @ Value::Object(_) => call.args = o.to_string(),
+                _ => {}
+            }
         }
     }
 
@@ -314,7 +570,12 @@ impl Parser {
                         .as_i64()
                         .unwrap_or(self.cached);
                 }
-                v["choices"][0]["delta"]["content"]
+                let delta = &v["choices"][0]["delta"];
+                self.feed_openai_calls(delta);
+                if let Some(r) = delta["reasoning_content"].as_str() {
+                    self.reasoning.push_str(r);
+                }
+                delta["content"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
@@ -329,10 +590,28 @@ impl Parser {
                     self.output = u["output_tokens"].as_i64();
                     None
                 }
-                Some("content_block_delta") => v["delta"]["text"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
+                Some("content_block_start") if v["content_block"]["type"] == "tool_use" => {
+                    let b = &v["content_block"];
+                    self.calls.push(ToolCall {
+                        index: v["index"].as_i64(),
+                        id: b["id"].as_str().unwrap_or("").to_owned(),
+                        name: b["name"].as_str().unwrap_or("").to_owned(),
+                        args: String::new(),
+                    });
+                    None
+                }
+                Some("content_block_delta") => {
+                    if let Some(j) = v["delta"]["partial_json"].as_str() {
+                        let index = v["index"].as_i64();
+                        if let Some(c) = self.calls.iter_mut().find(|c| c.index == index) {
+                            c.args.push_str(j);
+                        }
+                    }
+                    v["delta"]["text"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                }
                 Some("message_delta") => {
                     if let Some(o) = v["usage"]["output_tokens"].as_i64() {
                         self.output = Some(o);
@@ -353,7 +632,7 @@ impl Parser {
     }
 }
 
-// ---------- 非流式 + 工具调用（定时任务用） ----------
+// ---------- 工具，以及非流式的完整回答（定时任务用） ----------
 
 /// 模型可调用的工具。
 pub struct ToolSpec {
@@ -474,16 +753,7 @@ pub async fn complete(
                 }
             };
             if allow_tools {
-                body["tools"] = match t.kind {
-                    ProviderKind::Openai => specs
-                        .iter()
-                        .map(|s| json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.parameters}}))
-                        .collect(),
-                    ProviderKind::Anthropic => specs
-                        .iter()
-                        .map(|s| json!({"name": s.name, "description": s.description, "input_schema": s.parameters}))
-                        .collect(),
-                };
+                body["tools"] = tools_json(t.kind, &specs);
             }
             let v = post_json(http, t, &body).await?;
             add_usage(&mut usage, t.kind, &v["usage"]);

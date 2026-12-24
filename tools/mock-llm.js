@@ -8,6 +8,19 @@ const results = [
   ['周末', '**本周末好去处**\n\n- 华山文创园：独立书展（免费）\n- 大安森林公园：周六早市\n- 天气：周六晴 24°C，周日午后阵雨'],
   ['论文', '**本周论文速读**\n\n1. 小模型蒸馏的新方法：用 10% 数据达到 95% 效果\n2. 多智能体协作中的记忆共享\n3. 长文本检索的评测基准'],
 ];
+// 对话里提到这些词时调用工具，用来演示确认卡片和联网过程。
+const toolCalls = [
+  ['每天', 'propose_task', { title: '开源早报', prompt: '整理过去 24 小时最值得关注的 3 个开源项目动态，每条一句话，说明为什么重要，附来源链接。', schedule: { kind: 'daily', time: '09:00' }, use_web: true }],
+  ['记住这个格式', 'propose_skill', { name: '周报格式', description: '按固定三段写周报', body: '1. 本周完成：每条一行，写结果不写过程\n2. 进行中：写进度和卡点\n3. 下周计划：不超过 3 条' }],
+  ['私有仓库', 'request_credential', { name: 'GitHub', domain: 'api.github.com', reason: '读取私有仓库需要访问令牌，可以在 GitHub 的 Settings → Developer settings 里创建。' }],
+  ['看看', 'fetch_url', { url: 'https://example.com/' }],
+];
+const afterTool = {
+  propose_task: '可以。我每天早上 9 点整理一次，只讲开源、不讲融资。',
+  propose_skill: '好，这个格式以后可以直接用 `/周报格式` 调用。',
+  request_credential: '要先有访问令牌才能读私有仓库，请在下面填写。',
+  fetch_url: '这个网页是一个示例页面，用来放在文档里举例，没有实际内容。',
+};
 http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
@@ -28,7 +41,17 @@ http.createServer((req, res) => {
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    for (const ch of reply.match(/.{1,6}/gs)) {
+    const last = (j.messages || []).at(-1) || {};
+    const ask = typeof last.content === 'string' ? last.content : '';
+    const tool = j.tools && last.role === 'user' && toolCalls.find(([k]) => ask.includes(k));
+    if (tool) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: tool[1], arguments: JSON.stringify(tool[2]) } }] } }] })}\n\n`);
+      res.end(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 900, completion_tokens: 60 } })}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    const prev = last.role === 'tool' ? (j.messages.at(-2).tool_calls?.[0]?.function?.name ?? '') : '';
+    const answer = afterTool[prev] ?? (ask.includes('详细') ? (reply + '\n\n').repeat(12) : reply);
+    for (const ch of answer.match(/.{1,6}/gs)) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ch } }] })}\n\n`);
       await new Promise((r) => setTimeout(r, 15));
     }

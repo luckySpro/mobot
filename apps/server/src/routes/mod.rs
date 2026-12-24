@@ -62,6 +62,8 @@ pub fn app(state: AppState) -> Router {
             "/conversations/{id}/messages",
             get(chat::messages).post(chat::send),
         )
+        .route("/conversations/{id}/stop", post(chat::stop))
+        .route("/messages/{id}/cards/{index}", post(chat::card))
         .route("/me/usage", get(chat::usage))
         .route("/me/redeem", post(chat::redeem))
         .route(

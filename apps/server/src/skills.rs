@@ -380,7 +380,7 @@ async fn free_name(
     Err(field("name", "同名技能太多了"))
 }
 
-fn check_name(name: &str) -> AppResult<String> {
+pub fn check_name(name: &str) -> AppResult<String> {
     let n = name.trim();
     if n.is_empty()
         || n.chars().count() > 64
@@ -389,6 +389,23 @@ fn check_name(name: &str) -> AppResult<String> {
         return Err(field("name", "名称需要 1–64 个字"));
     }
     Ok(n.trim_start_matches('/').to_owned())
+}
+
+/// 对话里确认存下的技能。
+pub async fn save_from_chat(
+    state: &AppState,
+    user: &CurrentUser,
+    name: String,
+    description: String,
+    body: String,
+) -> AppResult<api::Skill> {
+    let p = Parsed {
+        name,
+        description,
+        body,
+    };
+    let id = insert(state, user.user.id, p, "chat", "", &[], vec![], None).await?;
+    get(state, user.user.id, id).await
 }
 
 #[allow(clippy::too_many_arguments)]

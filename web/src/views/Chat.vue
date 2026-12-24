@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
+import ChatCard from '../components/ChatCard.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
 import { payLabel, tr } from '../i18n'
 import { session, toast } from '../session'
@@ -10,6 +11,7 @@ import { errText, fmtTokens, loadConvs, loadUsage, schedText, stateText, store, 
 import { renderMarkdown } from '../md'
 import type { Assistant } from '../api/types/Assistant'
 import type { Message } from '../api/types/Message'
+import type { ChatStep } from '../api/types/ChatStep'
 import type { ChatEvent } from '../api/types/ChatEvent'
 
 const route = useRoute()
@@ -22,12 +24,16 @@ const msgs = ref<Message[]>([])
 const loading = ref(true)
 const notFound = ref(false)
 const draft = ref('')
-const busy = ref(false)
+/** 本页正在读的回答数：中途补充时，旧的收尾和新的开始会短暂重叠。 */
+const running = ref(0)
+/** 换页或刷新后，服务器上可能还有没说完的回答。 */
+const remote = computed(() => !running.value && msgs.value.some((m) => m.status === 'streaming'))
+const busy = computed(() => running.value > 0 || remote.value)
+const stopping = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)
 const scroller = ref<HTMLElement>()
 const input = ref<HTMLTextAreaElement>()
-let abort: AbortController | null = null
 
 const conv = computed(() => store.convs.find((c) => c.id === id))
 const owner = computed(() => props.assistant ?? store.assistants.find((a) => a.id === conv.value?.assistant_id))
@@ -52,6 +58,19 @@ watch(() => props.assistant?.updated_at, async () => {
   msgs.value = list
   follow()
 })
+// 接不上原来的流时，隔一会儿取一次，直到说完。
+let timer: number | undefined
+watch(remote, (on) => {
+  clearInterval(timer)
+  if (on) timer = window.setInterval(async () => {
+    const list = await get<Message[]>(`/conversations/${id}/messages`).catch(() => null)
+    if (list && remote.value) {
+      msgs.value = list
+      follow()
+    }
+  }, 2000)
+})
+onUnmounted(() => clearInterval(timer))
 const coarse = window.matchMedia('(pointer: coarse)').matches
 
 function scrollDown() {
@@ -110,53 +129,76 @@ async function runNow() {
 
 function meta(m: Message): string {
   if (m.role !== 'assistant' || m.status !== 'done') return ''
-  const parts = [m.kind === 'result' ? m.task_title || tr('定时结果') : '', m.model ?? '']
+  const parts = [m.stopped ? tr('已停下') : '', m.kind === 'result' ? m.task_title || tr('定时结果') : '', m.model ?? '']
   if (m.input_tokens != null) parts.push(`${fmtTokens((m.input_tokens ?? 0) + (m.output_tokens ?? 0))} token`)
   if (m.key_source === 'own') parts.push(m.charged ? tr('自有 Key · 扣 {0}', fmtTokens(m.charged)) : tr('自有 Key · 不扣额度'))
   else if (m.charged != null) parts.push(tr('扣 {0}', fmtTokens(m.charged)))
   return parts.filter(Boolean).join(' · ')
 }
 
+function host(s: ChatStep) {
+  try {
+    return new URL(s.url).host
+  } catch {
+    return s.url
+  }
+}
+function replace(m: Message) {
+  const i = msgs.value.findIndex((x) => x.id === m.id)
+  if (i >= 0) msgs.value[i] = m
+}
+async function stop() {
+  stopping.value = true
+  try {
+    await post(`/conversations/${id}/stop`)
+  } catch (e) {
+    toast(errText(e))
+  } finally {
+    stopping.value = false
+  }
+}
+
+/** 回答途中也能发：服务器会先停下当前回答，再按新的要求继续。 */
 async function send() {
   const text = draft.value.trim()
-  if (!text || busy.value) return
+  if (!text) return
   const epoch = storeEpoch()
-  busy.value = true
+  running.value++
   blocked.value = null
   draft.value = ''
   nextTick(autosize)
   let streaming: Message | null = null
-  abort = new AbortController()
   try {
-    await streamPost(`/conversations/${id}/messages`, { content: text }, (_name, ev: ChatEvent) => {
+    await streamPost(`/conversations/${id}/messages`, { content: text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null }, (_name, ev: ChatEvent) => {
       if (ev.type === 'start') {
         msgs.value.push(ev.user_message)
         scrollDown()
         streaming = {
           id: ev.assistant_id, role: 'assistant', content: '', status: 'streaming', model: ev.model, key_source: ev.key_source,
           input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at, kind: 'chat', run_id: null, task_title: null,
+          cards: [], steps: [], stopped: false,
         }
         msgs.value.push(streaming)
         streaming = msgs.value[msgs.value.length - 1]
       } else if (ev.type === 'delta' && streaming) {
         streaming.content += ev.text
+      } else if (ev.type === 'step' && streaming) {
+        streaming.steps.push(ev.step)
       } else if (ev.type === 'done') {
-        const i = msgs.value.findIndex((m) => m.id === ev.message.id)
-        if (i >= 0) msgs.value[i] = ev.message
+        replace(ev.message)
         if (store.usage && epoch === storeEpoch()) store.usage.balance = ev.balance
       } else if (ev.type === 'error' && streaming) {
         streaming.status = 'error'
         streaming.content = streaming.content || ev.message
       }
       follow()
-    }, abort.signal)
+    })
   } catch (e) {
-    draft.value = text
+    draft.value ||= text
     if (e instanceof HttpError && (e.body.code === 'quota_exhausted' || e.body.code === 'unavailable')) blocked.value = { code: e.body.code, message: e.message }
-    else if (!(e instanceof DOMException)) toast(e instanceof HttpError ? e.message : tr('发送失败'))
+    else toast(e instanceof HttpError ? e.message : tr('发送失败'))
   } finally {
-    busy.value = false
-    abort = null
+    running.value--
     loadConvs().catch(() => {})
     loadUsage()
     follow()
@@ -224,10 +266,14 @@ onMounted(load)
               <Mascot :name="face" :size="32" />
               <div class="col">
                 <div v-if="m.status === 'error'" class="card errc"><div class="ch">{{ tr('没有完成') }}</div><p>{{ m.content }}</p></div>
-                <div v-else class="txt md">
-                  <span v-if="m.status === 'streaming' && !m.content" class="typing"><i /><i /><i /></span>
-                  <div v-else v-html="renderMarkdown(m.content)" />
-                </div>
+                <template v-else>
+                  <div v-if="m.steps.length" class="steps">
+                    <span v-for="(s, i) in m.steps" :key="i" :class="{ no: !s.ok }" :title="s.url"><Icon name="globe" :size="14" />{{ s.ok ? tr('看了 {0}', host(s)) : tr('打不开 {0}', host(s)) }}</span>
+                  </div>
+                  <div v-if="m.content" class="txt md" v-html="renderMarkdown(m.content)" />
+                  <span v-if="m.status === 'streaming'" class="typing" role="status" :aria-label="tr('正在回复')"><i /><i /><i /></span>
+                  <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" />
+                </template>
                 <div v-if="meta(m)" class="meta">{{ meta(m) }}</div>
               </div>
             </div>
@@ -245,10 +291,11 @@ onMounted(load)
     </div>
     <div v-if="!notFound" class="composer"><div class="box">
       <textarea
-        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'task' || isSub ? tr('对结果追问') : tr('交代一件事，输入 / 使用技能')" :aria-label="tr('消息')"
+        ref="input" v-model="draft" rows="1" :placeholder="busy ? tr('可以随时补充要求') : conv?.kind === 'task' || isSub ? tr('对结果追问') : tr('交代一件事，输入 / 使用技能')" :aria-label="tr('消息')"
         @input="autosize" @keydown="onKey"
       />
-      <button class="send" :aria-label="tr('发送')" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
+      <button v-if="busy && !draft.trim()" class="send" :aria-label="tr('停止')" :title="tr('停止')" :disabled="stopping" @click="stop"><Icon name="stop" /></button>
+      <button v-else class="send" :aria-label="tr('发送')" :disabled="!draft.trim()" @click="send"><Icon name="send" /></button>
     </div>
       <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余 {0} token，', fmtTokens(store.usage.balance)) }}<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>
@@ -267,6 +314,9 @@ onMounted(load)
 .bot { display:flex; gap:10px; align-items:flex-start; }
 .col { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
 .txt { overflow-wrap:anywhere; }
+.steps { display:flex; flex-wrap:wrap; gap:6px; }
+.steps span { display:inline-flex; align-items:center; gap:5px; max-width:100%; font-size:12px; color:var(--text-2); background:var(--raise); border-radius:10px; padding:4px 9px; overflow-wrap:anywhere; }
+.steps .no { color:var(--text-3); }
 .meta { font-size:11px; color:var(--text-3); }
 .notice { align-self:center; max-width:90%; text-align:center; font-size:12px; color:var(--text-3); background:var(--raise); padding:6px 12px; border-radius:12px; overflow-wrap:anywhere; }
 .chead .pay { flex:none; }

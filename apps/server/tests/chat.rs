@@ -38,6 +38,131 @@ const NO_USAGE_SSE: &str = concat!(
     "data: [DONE]\n\n"
 );
 
+fn sse_body(events: &[Value]) -> ([(header::HeaderName, &'static str); 1], String) {
+    let mut s: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    s.push_str("data: [DONE]\n\n");
+    ([(header::CONTENT_TYPE, "text/event-stream")], s)
+}
+
+/// 按最后一条用户消息决定调哪个工具；工具结果回来后把它原样说出来。
+fn tool_for(text: &str) -> (&'static str, Value) {
+    if text.contains("定时") {
+        (
+            "propose_task",
+            json!({"title": "每日早报", "prompt": "整理新闻", "schedule": {"kind": "daily", "time": "9:00"}, "use_web": true}),
+        )
+    } else if text.contains("技能") {
+        (
+            "propose_skill",
+            json!({"name": "周报", "description": "写周报", "body": "分三段写"}),
+        )
+    } else if text.contains("凭证") {
+        (
+            "request_credential",
+            json!({"domain": "api.example.com", "reason": "接口要登录"}),
+        )
+    } else if text.contains("错误规则") {
+        (
+            "propose_task",
+            json!({"title": "x", "prompt": "y", "schedule": {"kind": "interval", "minutes": 1}}),
+        )
+    } else {
+        ("fetch_url", json!({"url": "http://127.0.0.1/x"}))
+    }
+}
+
+async fn tools_openai(axum::Json(b): axum::Json<Value>) -> impl axum::response::IntoResponse {
+    let last = b["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .cloned()
+        .unwrap_or_default();
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}});
+    let text = last["content"].as_str().unwrap_or("").to_owned();
+    if last["role"] == "tool" {
+        return sse_body(&[
+            json!({"choices": [{"delta": {"content": format!("结果：{text}")}}]}),
+            usage,
+        ]);
+    }
+    let (name, args) = tool_for(&text);
+    let args = args.to_string();
+    let cut = args.char_indices().nth(8).map_or(args.len(), |(i, _)| i);
+    sse_body(&[
+        json!({"choices": [{"delta": {"content": "我看看"}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": name, "arguments": &args[..cut]}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": &args[cut..]}}]}}]}),
+        usage,
+    ])
+}
+
+async fn tools_anthropic(axum::Json(b): axum::Json<Value>) -> impl axum::response::IntoResponse {
+    let last = b["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .cloned()
+        .unwrap_or_default();
+    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 50, "output_tokens": 1}}});
+    let end = json!({"type": "message_delta", "usage": {"output_tokens": 5}});
+    if let Some(r) = last["content"][0]["content"].as_str() {
+        assert_eq!(last["content"][0]["tool_use_id"], "t1");
+        return sse_body(&[
+            start,
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": format!("结果：{r}")}}),
+            end,
+        ]);
+    }
+    let (name, args) = tool_for(last["content"].as_str().unwrap_or(""));
+    sse_body(&[
+        start,
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t1", "name": name, "input": {}}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": args.to_string()}}),
+        end,
+    ])
+}
+
+/// 带工具就报错；不带工具时一直慢慢说，直到对方断开。
+async fn slow(axum::Json(b): axum::Json<Value>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if b.get("tools").is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "{\"error\":{\"message\":\"tools unsupported\"}}",
+        )
+            .into_response();
+    }
+    let last = b["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .cloned()
+        .unwrap_or_default();
+    if last["content"]
+        .as_str()
+        .is_some_and(|c| c.contains("改主意"))
+    {
+        let seen = b["messages"].to_string().contains("慢慢说");
+        return sse_body(&[
+            json!({"choices": [{"delta": {"content": format!("看到前文：{seen}")}}]}),
+        ])
+        .into_response();
+    }
+    let s = futures_util::stream::unfold(0, |n| async move {
+        if n > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let e = json!({"choices": [{"delta": {"content": "慢慢说"}}]});
+        Some((
+            Ok::<_, std::convert::Infallible>(format!("data: {e}\n\n")),
+            n + 1,
+        ))
+    });
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(s),
+    )
+        .into_response()
+}
+
 async fn mock_server() -> String {
     let sse = |body: &'static str| {
         move || async move { ([(header::CONTENT_TYPE, "text/event-stream")], body) }
@@ -46,6 +171,9 @@ async fn mock_server() -> String {
         .route("/ok/v1/chat/completions", post(sse(OPENAI_SSE)))
         .route("/ok/v1/messages", post(sse(ANTHROPIC_SSE)))
         .route("/nousage/v1/chat/completions", post(sse(NO_USAGE_SSE)))
+        .route("/tools/v1/chat/completions", post(tools_openai))
+        .route("/tools/v1/messages", post(tools_anthropic))
+        .route("/slow/v1/chat/completions", post(slow))
         .route(
             "/bad/v1/chat/completions",
             post(|| async {
@@ -537,4 +665,182 @@ async fn admin_probe_and_validation() {
     assert_eq!(list[0]["has_key"], true);
     assert!(list[0].get("api_key").is_none());
     assert_eq!(list[0]["models"][0]["multiplier"], "1");
+}
+
+#[tokio::test]
+async fn chat_cards_need_confirmation() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    for kind in ["openai", "anthropic"] {
+        t.provider(&admin, kind, "tools", "1").await;
+        let conv = t.conversation(&alice).await;
+        let before = t.call("GET", "/api/tasks", Some(&alice), None).await.1;
+        let before = before.as_array().expect("tasks").len();
+
+        let (_, ev) = t.send(&alice, conv, "帮我定时整理新闻").await;
+        let done = &ev.last().expect("done").1["message"];
+        let card = &done["cards"][0];
+        assert_eq!(card["state"], "pending", "{done}");
+        assert_eq!(card["data"]["schedule"]["time"], "09:00");
+        // 两轮的用量加在一起。
+        let input = if kind == "openai" { 200 } else { 100 };
+        assert_eq!(done["input_tokens"], input);
+        let (_, v) = t.call("GET", "/api/tasks", Some(&alice), None).await;
+        assert_eq!(
+            v.as_array().expect("tasks").len(),
+            before,
+            "确认前不能建任务"
+        );
+
+        let uri = format!("/api/messages/{}/cards/0", done["id"]);
+        let yes = json!({"accept": true});
+        let (s, _) = t.call("POST", &uri, Some(&bob), Some(yes.clone())).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, m) = t.call("POST", &uri, Some(&alice), Some(yes.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{m}");
+        assert_eq!(m["cards"][0]["state"], "done");
+        let (_, v) = t.call("GET", "/api/tasks", Some(&alice), None).await;
+        let task = v
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .find(|x| x["id"] == m["cards"][0]["result_id"])
+            .expect("task");
+        assert_eq!(task["use_web"], true);
+        let (s, _) = t.call("POST", &uri, Some(&alice), Some(yes)).await;
+        assert_eq!(s, StatusCode::CONFLICT, "同一张卡片只能确认一次");
+    }
+
+    let conv = t.conversation(&alice).await;
+    // 不合规的规则退回给模型，不出卡片。
+    let (_, ev) = t.send(&alice, conv, "错误规则").await;
+    let done = &ev.last().expect("done").1["message"];
+    assert_eq!(done["cards"], json!([]));
+    assert!(
+        done["content"]
+            .as_str()
+            .expect("text")
+            .contains("间隔不能少于"),
+        "{done}"
+    );
+
+    let (_, ev) = t.send(&alice, conv, "存成技能").await;
+    let id = ev.last().expect("done").1["message"]["id"].clone();
+    let (_, m) = t
+        .call(
+            "POST",
+            &format!("/api/messages/{id}/cards/0"),
+            Some(&alice),
+            Some(json!({"accept": false})),
+        )
+        .await;
+    assert_eq!(m["cards"][0]["state"], "dismissed");
+    let (_, v) = t.call("GET", "/api/skills", Some(&alice), None).await;
+    assert_eq!(v, json!([]));
+
+    // 凭证：没填值时退回待处理；填了就保存，值不出现在消息里。
+    let (_, ev) = t.send(&alice, conv, "需要凭证").await;
+    let id = ev.last().expect("done").1["message"]["id"].clone();
+    let uri = format!("/api/messages/{id}/cards/0");
+    let (s, _) = t
+        .call("POST", &uri, Some(&alice), Some(json!({"accept": true})))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, m) = t
+        .call(
+            "POST",
+            &uri,
+            Some(&alice),
+            Some(json!({"accept": true, "value": "Bearer s3cret"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{m}");
+    assert!(!m.to_string().contains("s3cret"));
+    let (_, v) = t.call("GET", "/api/credentials", Some(&alice), None).await;
+    assert_eq!(v[0]["domain"], "api.example.com");
+    // 再填一次是换新值，不会因为同名存不进去。
+    let (_, ev) = t.send(&alice, conv, "凭证过期了").await;
+    let id = ev.last().expect("done").1["message"]["id"].clone();
+    let (s, m) = t
+        .call(
+            "POST",
+            &format!("/api/messages/{id}/cards/0"),
+            Some(&alice),
+            Some(json!({"accept": true, "value": "Bearer new"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{m}");
+    let (_, v) = t.call("GET", "/api/credentials", Some(&alice), None).await;
+    assert_eq!(v.as_array().expect("credentials").len(), 1);
+}
+
+#[tokio::test]
+async fn chat_fetch_keeps_private_addresses_out() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "openai", "tools", "1").await;
+    let conv = t.conversation(&alice).await;
+    let (_, ev) = t.send(&alice, conv, "看看这个网页").await;
+    let step = ev.iter().find(|(n, _)| n == "step").expect("step");
+    assert_eq!(step.1["step"]["ok"], false);
+    let done = &ev.last().expect("done").1["message"];
+    assert_eq!(done["steps"][0]["url"], "http://127.0.0.1/x");
+    assert!(
+        done["content"]
+            .as_str()
+            .expect("text")
+            .starts_with("我看看\n\n结果：没有访问"),
+        "{done}"
+    );
+}
+
+#[tokio::test]
+async fn stop_keeps_partial_answer_and_new_message_takes_over() {
+    let t = std::sync::Arc::new(setup().await);
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "openai", "slow", "1").await;
+    let conv = t.conversation(&alice).await;
+    let start = |text: &'static str| {
+        let (t, alice) = (t.clone(), alice.clone());
+        tokio::spawn(async move { t.send(&alice, conv, text).await.1 })
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(400));
+
+    let first = start("讲个长故事");
+    pause().await;
+    let uri = format!("/api/conversations/{conv}/stop");
+    let (s, _) = t.call("POST", &uri, Some(&bob), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = t.call("POST", &uri, Some(&alice), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let ev = first.await.expect("join");
+    let done = &ev.last().expect("done").1["message"];
+    assert_eq!(done["stopped"], true, "{done}");
+    assert_eq!(done["status"], "done");
+    assert!(
+        done["content"]
+            .as_str()
+            .expect("text")
+            .starts_with("慢慢说")
+    );
+    // 停下也按已生成的内容扣额度。
+    assert!(done["charged"].as_i64().expect("charged") > 0);
+
+    let second = start("再讲一个");
+    pause().await;
+    let (_, ev) = t.send(&alice, conv, "改主意了").await;
+    assert_eq!(
+        ev.last().expect("done").1["message"]["content"],
+        "看到前文：true"
+    );
+    let ev = second.await.expect("join");
+    assert_eq!(ev.last().expect("done").1["message"]["stopped"], true);
+    // 没有在生成时，停止什么也不做。
+    let (s, _) = t.call("POST", &uri, Some(&alice), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
 }

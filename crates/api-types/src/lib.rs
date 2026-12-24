@@ -430,12 +430,85 @@ pub struct Message {
     pub run_id: Option<i64>,
     /// 定时结果所属的任务名。
     pub task_title: Option<String>,
+    /// 等用户确认的事：建定时任务、存技能、填凭证。
+    pub cards: Vec<ChatCard>,
+    /// 回答过程中访问过的网页。
+    pub steps: Vec<ChatStep>,
+    /// 用户中途停下了这条回答。
+    pub stopped: bool,
+}
+
+/// 助手在对话里提议的一件事，用户点确认才生效。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatCard {
+    pub state: CardState,
+    /// 确认后建好的任务或技能的 id。
+    #[ts(type = "number | null")]
+    pub result_id: Option<i64>,
+    pub data: CardData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CardState {
+    Pending,
+    Done,
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum CardData {
+    Task {
+        title: String,
+        prompt: String,
+        schedule: ScheduleSpec,
+        schedule_text: String,
+        timezone: String,
+        use_web: bool,
+    },
+    Skill {
+        name: String,
+        description: String,
+        body: String,
+        warnings: Vec<String>,
+    },
+    /// 值由用户在卡片里填写，直接加密保存，不进入对话。
+    Credential {
+        name: String,
+        domain: String,
+        header_name: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatStep {
+    pub url: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CardAction {
+    /// false 表示不用了。
+    pub accept: bool,
+    /// 凭证卡片填写的值。
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SendMessageRequest {
     pub content: String,
+    /// 浏览器所在时区，用来理解“明早九点”；不填用设置里的默认时区。
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 /// 发送消息后的 SSE 事件，`event:` 名即 `type`。
@@ -453,6 +526,10 @@ pub enum ChatEvent {
     },
     Delta {
         text: String,
+    },
+    /// 访问了一个网页。
+    Step {
+        step: ChatStep,
     },
     Done {
         message: Message,
@@ -578,7 +655,7 @@ pub struct UserQuota {
 // ---------- 1.2–1.4：定时任务、共享能力、凭证、技能 ----------
 
 /// 定时规则，与 mobot_core::schedule::Schedule 的 JSON 形状一致。
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleSpec {
