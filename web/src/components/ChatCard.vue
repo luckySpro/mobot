@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
-import { post } from '../api'
+import { HttpError, post } from '../api'
 import { errText, fmtTokens, schedText, store } from '../store'
 import { toast } from '../session'
 import { tr } from '../i18n'
@@ -10,7 +10,7 @@ import type { Message } from '../api/types/Message'
 
 /** 助手提议的一件事：建定时任务、存技能、记住偏好、填凭证。用户点确认才生效。 */
 const p = defineProps<{ card: ChatCard; messageId: number; index: number }>()
-const emit = defineEmits<{ change: [Message] }>()
+const emit = defineEmits<{ change: [Message]; stale: [] }>()
 const d = computed(() => p.card.data)
 const value = ref('')
 const acting = ref(false)
@@ -34,6 +34,8 @@ async function act(accept: boolean) {
     if (accept) store.infoTick++
   } catch (e) {
     toast(errText(e))
+    // 已在别处处理过：让对话取回最新状态。
+    if (e instanceof HttpError && e.status === 409) emit('stale')
   } finally {
     acting.value = false
   }

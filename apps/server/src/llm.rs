@@ -355,11 +355,14 @@ pub async fn converse(
         + estimate_tokens(system);
     let mut step = 0;
     loop {
-        if step >= max_steps {
-            // 最后一轮不再给工具，让模型用已有信息作答。
-            msgs.push(json!({"role": "user", "content": "（系统提示：工具次数已用完，请根据已有信息直接回答。）"}));
+        let mut b = body(t, system, &msgs, &specs, max_tokens);
+        if step >= max_steps && !specs.is_empty() {
+            // 最后一轮不许再调用工具，用已有信息作答。历史里有工具消息，所以工具说明仍要带上。
+            b["tool_choice"] = match t.kind {
+                ProviderKind::Openai => json!("none"),
+                ProviderKind::Anthropic => json!({"type": "none"}),
+            };
         }
-        let b = body(t, system, &msgs, &specs, max_tokens);
         let mut gap = !progress.done_text.is_empty();
         let (parser, _) = progress.current.insert((Parser::new(t.kind), input));
         let res = stream_step(http, t, &b, timeout, parser, |d| {

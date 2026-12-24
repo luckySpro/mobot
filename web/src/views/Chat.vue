@@ -31,6 +31,8 @@ const running = ref(0)
 const remote = computed(() => !running.value && msgs.value.some((m) => m.status === 'streaming'))
 const busy = computed(() => running.value > 0 || remote.value)
 const stopping = ref(false)
+/** 已发出、服务器还没回应：这时不再发下一条，保证先后顺序。 */
+const starting = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)
 const scroller = ref<HTMLElement>()
@@ -151,6 +153,11 @@ function replace(m: Message) {
   const i = msgs.value.findIndex((x) => x.id === m.id)
   if (i >= 0) msgs.value[i] = m
 }
+/** 用服务器上的内容更新已显示的消息；正在接收的那条不动。 */
+async function refresh() {
+  const list = await get<Message[]>(`/conversations/${id}/messages`).catch(() => [])
+  for (const m of list) if (m.status !== 'streaming') replace(m)
+}
 async function stop() {
   stopping.value = true
   try {
@@ -165,9 +172,12 @@ async function stop() {
 /** 回答途中也能发：服务器会先停下当前回答，再按新的要求继续。 */
 async function send() {
   const text = draft.value.trim()
-  if (!text) return
+  if (!text || starting.value) return
+  // 刷新前没说完的那条会被这次发送停下，开始后取回它的最终内容。
+  const stale = remote.value
   const epoch = storeEpoch()
   running.value++
+  starting.value = true
   blocked.value = null
   draft.value = ''
   nextTick(autosize)
@@ -175,6 +185,8 @@ async function send() {
   try {
     await streamPost(`/conversations/${id}/messages`, { content: text, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null }, (_name, ev: ChatEvent) => {
       if (ev.type === 'start') {
+        starting.value = false
+        if (stale) refresh()
         msgs.value.push(ev.user_message)
         scrollDown()
         streaming = {
@@ -203,6 +215,7 @@ async function send() {
     else toast(e instanceof HttpError ? e.message : tr('发送失败'))
   } finally {
     running.value--
+    starting.value = false
     loadConvs().catch(() => {})
     loadUsage()
     follow()
@@ -277,7 +290,7 @@ onMounted(load)
                   </component>
                   <div v-if="m.content" class="txt md" v-html="renderMarkdown(m.content)" />
                   <span v-if="m.status === 'streaming'" class="typing" role="status" :aria-label="tr('正在回复')"><i /><i /><i /></span>
-                  <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" />
+                  <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" @stale="refresh" />
                 </template>
                 <div v-if="meta(m)" class="meta">{{ meta(m) }}</div>
               </div>
@@ -300,7 +313,7 @@ onMounted(load)
         @input="autosize" @keydown="onKey"
       />
       <button v-if="busy && !draft.trim()" class="send" :aria-label="tr('停止')" :title="tr('停止')" :disabled="stopping" @click="stop"><Icon name="stop" /></button>
-      <button v-else class="send" :aria-label="tr('发送')" :disabled="!draft.trim()" @click="send"><Icon name="send" /></button>
+      <button v-else class="send" :aria-label="tr('发送')" :disabled="starting || !draft.trim()" @click="send"><Icon name="send" /></button>
     </div>
       <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余 {0} token，', fmtTokens(store.usage.balance)) }}<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>

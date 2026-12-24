@@ -81,7 +81,13 @@ async fn tools_openai(axum::Json(b): axum::Json<Value>) -> impl axum::response::
         .unwrap_or_default();
     let usage = json!({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}});
     let text = last["content"].as_str().unwrap_or("").to_owned();
-    if last["role"] == "tool" {
+    if b["tool_choice"] == "none" {
+        return sse_body(&[
+            json!({"choices": [{"delta": {"content": "只能说到这里"}}]}),
+            usage,
+        ]);
+    }
+    if last["role"] == "tool" && !b["messages"].to_string().contains("一直查") {
         return sse_body(&[
             json!({"choices": [{"delta": {"content": format!("结果：{text}")}}]}),
             usage,
@@ -1035,4 +1041,22 @@ async fn digest_collects_progress_and_pending_cards() {
         )
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "摘要不能分享");
+}
+
+#[tokio::test]
+async fn tool_rounds_end_with_an_answer() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "openai", "tools", "1").await;
+    let conv = t.conversation(&alice).await;
+    let (_, ev) = t.send(&alice, conv, "一直查").await;
+    let done = &ev.last().expect("done").1["message"];
+    assert!(
+        done["content"]
+            .as_str()
+            .expect("text")
+            .ends_with("只能说到这里"),
+        "{done}"
+    );
 }
