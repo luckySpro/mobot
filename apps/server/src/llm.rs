@@ -386,6 +386,7 @@ pub async fn converse(
                 )
             {
                 no_choice = true;
+                remind_to_answer(&mut msgs);
                 progress.current = None;
                 continue;
             }
@@ -430,6 +431,25 @@ pub async fn converse(
             outs.push(out);
         }
         p.push_round(&mut msgs, outs);
+    }
+}
+
+/// 接口不认 tool_choice 时，在最后一条工具结果里写明不能再用工具。
+/// 不另加用户消息，免得角色顺序不合接口要求。
+fn remind_to_answer(msgs: &mut [Value]) {
+    const NOTE: &str = "\n\n（工具次数已用完，不要再调用工具，请根据已有信息直接回答。）";
+    let Some(last) = msgs.last_mut() else { return };
+    // Anthropic 的工具结果是内容块数组，OpenAI 的是字符串。
+    let content = if last["content"].is_array() {
+        let Some(block) = last["content"].as_array_mut().and_then(|b| b.last_mut()) else {
+            return;
+        };
+        &mut block["content"]
+    } else {
+        &mut last["content"]
+    };
+    if let Some(s) = content.as_str() {
+        *content = json!(format!("{s}{NOTE}"));
     }
 }
 
@@ -891,6 +911,19 @@ mod tests {
                 cached: 5
             })
         );
+    }
+
+    #[test]
+    fn reminder_goes_into_last_tool_result() {
+        let mut a = vec![json!({"role": "tool", "content": "x"})];
+        remind_to_answer(&mut a);
+        let s = a[0]["content"].as_str().expect("openai");
+        assert!(s.starts_with("x\n") && s.contains("直接回答"), "{s}");
+        let mut b =
+            vec![json!({"role": "user", "content": [{"type": "tool_result", "content": "y"}]})];
+        remind_to_answer(&mut b);
+        let s = b[0]["content"][0]["content"].as_str().expect("anthropic");
+        assert!(s.starts_with("y\n") && s.contains("直接回答"), "{s}");
     }
 
     #[test]

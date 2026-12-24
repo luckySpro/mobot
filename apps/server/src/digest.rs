@@ -92,16 +92,24 @@ pub async fn material(state: &AppState, user_id: i64, timezone: &str) -> AppResu
     let runs: Vec<RunLine> = all(
         &state.db.write,
         // 每个任务先取最新一次，再取次新的，跑得勤的任务不会把别的助手挤掉。
-        // 改过或回滚过的结果只算当前那一版。
-        "SELECT assistant, title, status, content, error FROM (
+        // 同一结果的各个版本算一族，每族只取一版：当前版本优先，其次是最新成功的一版。
+        "WITH RECURSIVE fam(id, root) AS (
+           SELECT r.id, r.id FROM runs r JOIN tasks t ON t.id = r.task_id
+           WHERE t.user_id = ? AND r.parent_id IS NULL
+           UNION ALL
+           SELECT r.id, fam.root FROM runs r JOIN fam ON r.parent_id = fam.id
+         )
+         SELECT assistant, title, status, content, error FROM (
            SELECT a.name AS assistant, a.id AS aid, t.title, r.id, r.status, r.content, r.error,
                   ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY r.id DESC) AS nth
-           FROM runs r JOIN tasks t ON t.id = r.task_id JOIN conversations c ON c.id = t.conversation_id
+           FROM (
+             SELECT r.*, ROW_NUMBER() OVER (PARTITION BY fam.root ORDER BY
+                      r.id = COALESCE(t.current_run_id, 0) DESC, r.status = 'done' DESC, r.id DESC) AS ver
+             FROM fam JOIN runs r ON r.id = fam.id JOIN tasks t ON t.id = r.task_id
+             WHERE r.status IN ('done', 'error')
+           ) r JOIN tasks t ON t.id = r.task_id JOIN conversations c ON c.id = t.conversation_id
            JOIN assistants a ON a.id = c.assistant_id
-           WHERE t.user_id = ? AND t.kind = 'normal' AND r.started_at >= ? AND r.status IN ('done', 'error')
-             AND (r.id = t.current_run_id OR NOT EXISTS (
-               SELECT 1 FROM runs v WHERE v.parent_id = r.id AND v.status = 'done'))
-             AND (t.current_run_id IS NULL OR r.parent_id IS NULL OR r.parent_id != t.current_run_id)
+           WHERE t.kind = 'normal' AND r.started_at >= ? AND r.ver = 1
          ) WHERE nth <= 3 ORDER BY nth, aid, id DESC LIMIT 60",
         vec![user_id.into(), since.clone().into()],
     )
