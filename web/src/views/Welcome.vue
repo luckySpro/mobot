@@ -15,7 +15,7 @@ const ideas = [
 async function start(q?: string) {
   try {
     const c = await newConversation()
-    store.prefill = q ?? ''
+    store.prefill = q ? { id: c.id, text: q } : null
     router.push({ name: 'chat', params: { id: c.id } })
   } catch (e) {
     toast(e instanceof HttpError ? e.message : tr('新建会话失败'))

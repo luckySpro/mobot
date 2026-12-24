@@ -17,8 +17,8 @@ const id = Number(route.params.id)
 const msgs = ref<Message[]>([])
 const loading = ref(true)
 const notFound = ref(false)
-const draft = ref(store.prefill)
-store.prefill = ''
+const draft = ref(store.prefill?.id === id ? store.prefill.text : '')
+store.prefill = null
 const busy = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)

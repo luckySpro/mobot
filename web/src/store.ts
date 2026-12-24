@@ -9,8 +9,8 @@ export const store = reactive({
   convs: [] as Conversation[],
   convsLoaded: false,
   usage: null as UsageSummary | null,
-  /** 从欢迎页带进新会话输入框的文字，用一次就清空。 */
-  prefill: '',
+  /** 从欢迎页带进某个新会话输入框的文字，只给对应会话用一次。 */
+  prefill: null as { id: number; text: string } | null,
 })
 
 let epoch = 0
@@ -40,7 +40,7 @@ export async function loadUsage() {
 /** 退出或换账号时清空，避免下一个人看到上一个人的会话。 */
 export function resetStore() {
   epoch++
-  store.prefill = ''
+  store.prefill = null
   store.convs = []
   store.convsLoaded = false
   store.usage = null
