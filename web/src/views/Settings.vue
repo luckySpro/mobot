@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { tr } from '../i18n'
+import { i18n, tr } from '../i18n'
 import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get, put, post, HttpError } from '../api'
 import { fmtTime, toast } from '../session'
 import type { SettingCategory } from '../api/types/SettingCategory'
+import type { I18nText } from '../api/types/I18nText'
 import type { SettingItem } from '../api/types/SettingItem'
 import type { SettingAuditEntry } from '../api/types/SettingAuditEntry'
 import type { SettingsExport } from '../api/types/SettingsExport'
 
+/** 配置项名称与说明由服务端给出四种语言。 */
+const L = (x: I18nText) => ({ 'zh-CN': x.zh_hans, 'zh-TW': x.zh_hant, en: x.en, ja: x.ja })[i18n.lang] || x.zh_hans
 const MASK = '********'
 const cats = ref<SettingCategory[]>([])
 const active = ref('quota')
@@ -25,7 +28,7 @@ const all = computed(() => cats.value.flatMap((c) => c.items))
 const byKey = computed(() => Object.fromEntries(all.value.map((i) => [i.key, i])))
 const shown = computed<SettingItem[]>(() => {
   const q = query.value.trim().toLowerCase()
-  if (q) return all.value.filter((i) => i.label.zh_hans.toLowerCase().includes(q) || i.key.includes(q) || i.help.zh_hans.toLowerCase().includes(q))
+  if (q) return all.value.filter((i) => L(i.label).toLowerCase().includes(q) || i.key.includes(q) || L(i.help).toLowerCase().includes(q))
   return cats.value.find((c) => c.key === active.value)?.items ?? []
 })
 const dirtyKeys = computed(() => Object.keys(draft))
@@ -142,7 +145,7 @@ function discard() {
 async function rollback(a: SettingAuditEntry) {
   try {
     await post(`/admin/settings/audit/${a.id}/rollback`)
-    toast(tr('已把“{0}”回滚到 {1}', byKey.value[a.key]?.label.zh_hans ?? a.key, fmtValue(a.old_value, a.key)))
+    toast(tr('已把“{0}”回滚到 {1}', byKey.value[a.key] ? L(byKey.value[a.key].label) : a.key, fmtValue(a.old_value, a.key)))
     await load()
   } catch (e) {
     toast(e instanceof HttpError ? e.message : tr('回滚失败'))
@@ -150,7 +153,8 @@ async function rollback(a: SettingAuditEntry) {
 }
 
 async function exportAll() {
-  const data = await get<SettingsExport>('/admin/settings/export')
+  const data = await get<SettingsExport>('/admin/settings/export').catch((e) => void toast(e instanceof HttpError ? e.message : tr('加载失败')))
+  if (!data) return
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
@@ -195,9 +199,9 @@ onMounted(load)
     </div>
     <div class="pbody"><div class="in">
       <div class="sbox"><Icon name="search" :size="18" /><input v-model="query" :placeholder="tr('搜索配置项')" :aria-label="tr('搜索配置项')"></div>
-      <div v-if="!query" class="seg" role="tablist">
+      <div v-if="!query" class="tabs" role="tablist">
         <button v-for="c in cats" :key="c.key" role="tab" :aria-selected="active === c.key" :class="{ on: active === c.key }" @click="active = c.key">
-          {{ c.label.zh_hans }}<span v-if="c.items.some((i) => i.key in draft)" class="dot" />
+          {{ L(c.label) }}<span v-if="c.items.some((i) => i.key in draft)" class="dot" />
         </button>
       </div>
       <p v-if="loading" class="empty">{{ tr('加载中…') }}</p>
@@ -206,24 +210,24 @@ onMounted(load)
         <div v-if="shown.length" class="group">
           <div v-for="i in shown" :key="i.key" class="item">
             <div class="l">
-              <div class="k">{{ i.label.zh_hans }} <span v-if="!i.is_default && !(i.key in draft)" class="tag">{{ tr('已修改') }}</span></div>
-              <div class="d">{{ i.help.zh_hans }}</div>
+              <div class="k">{{ L(i.label) }} <span v-if="!i.is_default && !(i.key in draft)" class="tag">{{ tr('已修改') }}</span></div>
+              <div class="d">{{ L(i.help) }}</div>
               <div class="d mono">{{ i.key }}<template v-if="i.updated_by"> · {{ i.updated_by }} {{ fmtTime(i.updated_at) }}</template></div>
               <div v-if="errors[i.key]" class="err">{{ errors[i.key] }}</div>
             </div>
             <div class="ctl">
-              <button v-if="kindOf(i).type === 'bool'" role="switch" :aria-checked="display(i) === true" class="toggle" :class="{ on: display(i) === true, dirty: i.key in draft }" :aria-label="i.label.zh_hans" @click="edit(i, !(display(i) === true))" />
+              <button v-if="kindOf(i).type === 'bool'" role="switch" :aria-checked="display(i) === true" class="toggle" :class="{ on: display(i) === true, dirty: i.key in draft }" :aria-label="L(i.label)" @click="edit(i, !(display(i) === true))" />
               <label v-else class="input" :class="{ dirty: i.key in draft, bad: errors[i.key], wide: kindOf(i).type !== 'integer' && kindOf(i).type !== 'percent' }">
                 <input
                   :type="kindOf(i).type === 'secret' ? 'password' : 'text'"
                   :inputmode="kindOf(i).type === 'integer' || kindOf(i).type === 'percent' ? 'numeric' : 'text'"
                   :placeholder="kindOf(i).type === 'secret' ? (i.value === MASK ? tr('已设置，留空不修改') : tr('未设置')) : ''"
-                  :value="display(i)" :aria-label="i.label.zh_hans" autocomplete="off"
+                  :value="display(i)" :aria-label="L(i.label)" autocomplete="off"
                   @input="edit(i, ($event.target as HTMLInputElement).value)"
                 >
                 <span v-if="unitText(i)" class="unit">{{ unitText(i) }}</span>
               </label>
-              <button v-if="!i.is_default || i.key in draft" class="reset" :title="tr('恢复默认')" :aria-label="tr('{0}恢复默认', i.label.zh_hans)" @click="onReset(i)"><Icon name="undo" :size="18" /></button>
+              <button v-if="!i.is_default || i.key in draft" class="reset" :title="tr('恢复默认')" :aria-label="tr('{0}恢复默认', L(i.label))" @click="onReset(i)"><Icon name="undo" :size="18" /></button>
             </div>
           </div>
         </div>
@@ -233,7 +237,7 @@ onMounted(load)
           <div class="group">
             <div v-for="a in auditShown" :key="a.id" class="item small">
               <div class="l">
-                <div>{{ byKey[a.key]?.label.zh_hans ?? a.key }}：{{ fmtValue(a.old_value, a.key) }} → {{ fmtValue(a.new_value, a.key) }} <span v-if="a.rollback_of" class="tag">{{ tr('回滚') }}</span></div>
+                <div>{{ byKey[a.key] ? L(byKey[a.key].label) : a.key }} · {{ fmtValue(a.old_value, a.key) }} → {{ fmtValue(a.new_value, a.key) }} <span v-if="a.rollback_of" class="tag">{{ tr('回滚') }}</span></div>
                 <div class="d">{{ a.actor }} · {{ fmtTime(a.created_at) }}</div>
               </div>
               <button v-if="!byKey[a.key]?.sensitive" class="link" @click="rollback(a)">{{ tr('回滚') }}</button>
@@ -255,13 +259,13 @@ onMounted(load)
 .round.sm { color:var(--text-2); }
 .sbox { display:flex; align-items:center; gap:8px; height:40px; border-radius:20px; background:var(--raise); padding:0 14px; color:var(--text-3); }
 .sbox input { flex:1; min-width:0; background:none; border:0; outline:none; color:var(--text); }
-.seg { display:flex; gap:8px; overflow-x:auto; padding:14px 0; scrollbar-width:none; }
-.seg button { flex:none; padding:7px 14px; border-radius:16px; background:var(--raise); color:var(--text-2); font-size:14px; position:relative; }
-.seg button.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
-.seg .dot { position:absolute; top:4px; right:6px; width:6px; height:6px; border-radius:50%; background:var(--warn); }
+.tabs { display:flex; gap:8px; overflow-x:auto; padding:14px 0; scrollbar-width:none; }
+.tabs button { flex:none; padding:7px 14px; border-radius:16px; background:var(--raise); color:var(--text-2); font-size:14px; position:relative; }
+.tabs button.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+.tabs .dot { position:absolute; top:4px; right:6px; width:6px; height:6px; border-radius:50%; background:var(--warn); }
 .pbody .in { padding-top:14px; }
 .group { margin-top:0; }
-.seg + .group, .seg + p { margin-top:0; }
+.tabs + .group, .tabs + p { margin-top:0; }
 .sbox + .group { margin-top:14px; }
 .mono { font-family:ui-monospace,Menlo,monospace; font-size:11px; }
 .ctl { display:flex; align-items:center; gap:4px; flex:none; }
@@ -280,8 +284,8 @@ onMounted(load)
 .reset { width:30px; height:30px; display:grid; place-items:center; color:var(--text-3); border-radius:8px; }
 .item.small { font-size:13px; }
 .link { color:var(--accent); font-size:13px; font-weight:600; flex:none; }
-.savebar { position:absolute; left:16px; right:16px; bottom:18px; max-width:760px; margin:0 auto; display:flex; align-items:center; gap:10px; background:var(--text); color:var(--bg); border-radius:18px; padding:10px 10px 10px 16px; }
+.savebar { position:absolute; left:16px; right:16px; bottom:calc(18px + var(--sab)); max-width:760px; margin:0 auto; display:flex; align-items:center; gap:10px; background:var(--text); color:var(--bg); border-radius:18px; padding:10px 10px 10px 16px; }
 .savebar span { flex:1; font-size:14px; }
 .btn.ghost { color:var(--bg); }
-@media (max-width:520px) { .item { flex-wrap:wrap; } .ctl { margin-left:auto; } }
+@media (max-width:520px) { .item { flex-wrap:wrap; } .item .l { flex:1 1 180px; } .ctl { margin-left:auto; } }
 </style>

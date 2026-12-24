@@ -2,7 +2,7 @@
 import { tr } from '../i18n'
 import { useRouter } from 'vue-router'
 import Mascot from '../components/Mascot.vue'
-import { newConversation } from '../store'
+import { newConversation, store } from '../store'
 import { toast } from '../session'
 import { HttpError } from '../api'
 
@@ -15,7 +15,8 @@ const ideas = [
 async function start(q?: string) {
   try {
     const c = await newConversation()
-    router.push({ name: 'chat', params: { id: c.id }, query: q ? { q } : {} })
+    store.prefill = q ? { id: c.id, text: q } : null
+    router.push({ name: 'chat', params: { id: c.id } })
   } catch (e) {
     toast(e instanceof HttpError ? e.message : tr('新建会话失败'))
   }

@@ -71,8 +71,8 @@ onMounted(() => load().catch(() => toast(tr('加载失败'))))
       <div class="group">
         <div v-for="c in list" :key="c.id" class="item">
           <div class="l">
-            <div class="k mono">…{{ c.hint }} · {{ fmtTokens(c.amount) }} token <span v-if="c.used_by" class="tag">{{ tr('已被') }} {{ c.used_by }} {{ tr('兑换') }}</span><span v-else-if="c.expires_at && c.expires_at < new Date().toISOString()" class="tag">{{ tr('已过期') }}</span><span v-else class="tag ok">{{ tr('可用') }}</span></div>
-            <div class="d">{{ c.note || tr('无备注') }} {{ tr('· 生成于') }} {{ fmtTime(c.created_at) }}<template v-if="c.expires_at"> · {{ fmtTime(c.expires_at) }} {{ tr('过期') }}</template><template v-if="c.used_at"> {{ tr('· 兑换于') }} {{ fmtTime(c.used_at) }}</template></div>
+            <div class="k mono">…{{ c.hint }} · {{ fmtTokens(c.amount) }} token <span v-if="c.used_by" class="tag">{{ tr('已被 {0} 兑换', c.used_by) }}</span><span v-else-if="c.expires_at && c.expires_at < new Date().toISOString()" class="tag">{{ tr('已过期') }}</span><span v-else class="tag ok">{{ tr('可用') }}</span></div>
+            <div class="d">{{ c.note || tr('无备注') }} {{ tr('· 生成于') }} {{ fmtTime(c.created_at) }}<template v-if="c.expires_at"> · {{ fmtTime(c.expires_at) }} {{ tr('过期') }}</template><template v-if="c.used_at">{{ ' ' }}{{ tr('· 兑换于') }} {{ fmtTime(c.used_at) }}</template></div>
           </div>
         </div>
         <p v-if="!list.length" class="empty">{{ tr('还没有兑换码') }}</p>

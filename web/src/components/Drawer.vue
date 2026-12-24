@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import { logout, session, setTheme } from '../session'
@@ -14,6 +14,11 @@ const ratio = computed(() => {
   if (!u || u.total_granted <= 0) return 0
   return Math.max(0, Math.min(1, u.balance / u.total_granted))
 })
+function onEsc(e: KeyboardEvent) {
+  if (e.key === 'Escape') session.drawer = false
+}
+onMounted(() => window.addEventListener('keydown', onEsc))
+onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
 watch(() => session.drawer, (open) => open && loadUsage())
 
 function cycleLang() {
@@ -28,7 +33,7 @@ async function signOut() {
 
 <template>
   <div v-if="session.drawer" class="scrim" @click="session.drawer = false" />
-  <aside v-if="session.drawer" class="drawer" :aria-label="tr('菜单')" @keydown.esc="session.drawer = false">
+  <aside v-if="session.drawer" class="drawer" :aria-label="tr('菜单')">
     <div class="who">
       <div class="round av">{{ initial }}</div>
       <div class="min">
@@ -74,7 +79,7 @@ async function signOut() {
 
 <style scoped>
 .scrim { position:fixed; inset:0; background:var(--scrim); z-index:5; }
-.drawer { position:fixed; top:0; bottom:0; left:0; width:min(320px,84vw); background:var(--surface); z-index:6; display:flex; flex-direction:column; overflow:auto; }
+.drawer { position:fixed; top:0; bottom:0; left:0; width:min(320px + var(--sal),84vw); background:var(--surface); z-index:6; display:flex; flex-direction:column; overflow:auto; overscroll-behavior:contain; padding:var(--sat) 0 var(--sab) var(--sal); }
 .who { display:flex; gap:12px; align-items:center; padding:22px 12px 14px 20px; }
 .who .min { flex:1; min-width:0; }
 .av { width:48px; height:48px; background:var(--accent-soft); color:var(--accent); font-weight:600; }

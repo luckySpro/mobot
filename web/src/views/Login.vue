@@ -116,7 +116,7 @@ async function submit() {
 @keyframes drift { 50% { transform:translate(8px,-4px); } }
 @media (prefers-reduced-motion:reduce) { .mo, .yun { animation:none; } }
 
-.panel { position:relative; z-index:1; padding:0 18px 28px; margin-top:auto; display:flex; flex-direction:column; gap:18px; width:100%; max-width:440px; margin:0 auto; }
+.panel { position:relative; z-index:1; padding:calc(18px + var(--sat)) 18px calc(28px + var(--sab)); margin-top:auto; display:flex; flex-direction:column; gap:18px; width:100%; max-width:440px; margin:0 auto; }
 .brand { text-align:center; }
 .brand h1 { font-family:"Noto Serif SC","Songti SC","STSong",Georgia,serif; font-size:40px; font-weight:700; letter-spacing:3px; color:var(--text); }
 .brand p { color:var(--text-3); letter-spacing:4px; font-size:14px; margin-top:2px; }
@@ -133,6 +133,7 @@ async function submit() {
 .go { height:50px; font-size:16px; border-radius:14px; letter-spacing:4px; box-shadow:0 8px 20px color-mix(in srgb, var(--accent) 30%, transparent); }
 .foot { font-size:12px; color:var(--text-3); text-align:center; }
 
+@media (min-width:900px) and (max-width:1199px) { .mascots { left:7vw; transform:scale(1.3); } }
 @media (min-width:900px) {
   .login { justify-content:center; }
   .panel { margin:0 12vw 0 auto; padding:0; }

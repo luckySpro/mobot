@@ -6,7 +6,7 @@ import Mascot from '../components/Mascot.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
 import { payLabel, t, tr } from '../i18n'
 import { session, toast } from '../session'
-import { errText, fmtTokens, loadConvs, loadUsage, store } from '../store'
+import { errText, fmtTokens, loadConvs, loadUsage, schedText, store, storeEpoch, sysText } from '../store'
 import { renderMarkdown } from '../md'
 import type { Message } from '../api/types/Message'
 import type { ChatEvent } from '../api/types/ChatEvent'
@@ -17,7 +17,8 @@ const id = Number(route.params.id)
 const msgs = ref<Message[]>([])
 const loading = ref(true)
 const notFound = ref(false)
-const draft = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const draft = ref(store.prefill?.id === id ? store.prefill.text : '')
+store.prefill = null
 const busy = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)
@@ -30,6 +31,12 @@ const coarse = window.matchMedia('(pointer: coarse)').matches
 
 function scrollDown() {
   nextTick(() => scroller.value?.scrollTo({ top: scroller.value.scrollHeight }))
+}
+
+/** 只有本来就停在底部时才跟随新内容，往上翻看时不打断。 */
+function follow() {
+  const el = scroller.value
+  if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) scrollDown()
 }
 
 function autosize() {
@@ -56,8 +63,8 @@ async function load() {
 const subtitle = computed(() => {
   const c = conv.value
   if (!c) return tr('小墨 · 通用助手')
-  if (c.kind === 'task') return tr('定时任务 · {0}', c.schedule_text ?? '')
-  if (c.kind === 'subscription') return tr('订阅 · {0}', c.schedule_text ?? '')
+  if (c.kind === 'task') return tr('定时任务 · {0}', schedText(c.schedule_text))
+  if (c.kind === 'subscription') return tr('订阅 · {0}', schedText(c.schedule_text))
   return tr('小墨 · 通用助手')
 })
 async function runNow() {
@@ -67,7 +74,7 @@ async function runNow() {
     await post(`/tasks/${tid}/run`, { model_id: null })
     toast(tr('已开始运行，结果稍后出现在这里'))
     setTimeout(async () => {
-      msgs.value = await get<Message[]>(`/conversations/${id}/messages`)
+      msgs.value = await get<Message[]>(`/conversations/${id}/messages`).catch(() => msgs.value)
       scrollDown()
     }, 5000)
   } catch (e) {
@@ -87,6 +94,7 @@ function meta(m: Message): string {
 async function send() {
   const text = draft.value.trim()
   if (!text || busy.value) return
+  const epoch = storeEpoch()
   busy.value = true
   blocked.value = null
   draft.value = ''
@@ -97,6 +105,7 @@ async function send() {
     await streamPost(`/conversations/${id}/messages`, { content: text }, (_name, ev: ChatEvent) => {
       if (ev.type === 'start') {
         msgs.value.push(ev.user_message)
+        scrollDown()
         streaming = {
           id: ev.assistant_id, role: 'assistant', content: '', status: 'streaming', model: ev.model, key_source: ev.key_source,
           input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at, kind: 'chat', run_id: null,
@@ -108,12 +117,12 @@ async function send() {
       } else if (ev.type === 'done') {
         const i = msgs.value.findIndex((m) => m.id === ev.message.id)
         if (i >= 0) msgs.value[i] = ev.message
-        if (store.usage) store.usage.balance = ev.balance
+        if (store.usage && epoch === storeEpoch()) store.usage.balance = ev.balance
       } else if (ev.type === 'error' && streaming) {
         streaming.status = 'error'
         streaming.content = streaming.content || ev.message
       }
-      scrollDown()
+      follow()
     }, abort.signal)
   } catch (e) {
     draft.value = text
@@ -122,9 +131,9 @@ async function send() {
   } finally {
     busy.value = false
     abort = null
-    loadConvs()
+    loadConvs().catch(() => {})
     loadUsage()
-    scrollDown()
+    follow()
   }
 }
 
@@ -141,7 +150,11 @@ async function remove() {
     setTimeout(() => (confirmDelete.value = false), 3000)
     return
   }
-  await del(`/conversations/${id}`)
+  try {
+    await del(`/conversations/${id}`)
+  } catch (e) {
+    return toast(errText(e))
+  }
   store.convs = store.convs.filter((c) => c.id !== id)
   toast(tr('会话已删除'))
   router.replace({ name: 'home' })
@@ -155,13 +168,13 @@ onMounted(load)
     <div class="chead">
       <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <Mascot :name="conv?.kind === 'subscription' ? 'yun' : 'mo'" :size="36" />
-      <div class="t"><div class="n">{{ conv?.title ?? tr('小墨') }}</div><div class="s">{{ subtitle }}</div></div>
+      <div class="t"><div class="n">{{ conv ? sysText(conv.title) : tr('小墨') }}</div><div class="s">{{ subtitle }}<span v-if="conv?.kind === 'subscription'" class="narrow"> · {{ payLabel(conv.pay_mode) }}</span></div></div>
       <span v-if="conv?.kind === 'subscription'" class="pay" :data-pay="conv.pay_mode">{{ payLabel(conv.pay_mode) }}</span>
       <template v-if="conv?.kind === 'task' && conv.task_id">
         <button class="round sm" :aria-label="tr('立即运行')" @click="runNow"><Icon name="play" :size="18" /></button>
         <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" :aria-label="tr('任务设置')"><Icon name="sliders" :size="18" /></RouterLink>
       </template>
-      <button class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? tr('再点一次确认删除') : tr('删除会话')" @click="remove">
+      <button v-if="!notFound" class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? tr('再点一次确认删除') : tr('删除会话')" @click="remove">
         <span v-if="confirmDelete" class="cf">{{ tr('确认删除') }}</span><Icon v-else name="trash" :size="20" />
       </button>
     </div>
@@ -206,7 +219,7 @@ onMounted(load)
       />
       <button class="send" :aria-label="tr('发送')" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
     </div>
-      <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余') }} {{ fmtTokens(store.usage.balance) }} token，<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
+      <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余 {0} token，', fmtTokens(store.usage.balance)) }}<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>
   </div>
 </template>
@@ -223,6 +236,8 @@ onMounted(load)
 .meta { font-size:11px; color:var(--text-3); }
 .notice { align-self:center; max-width:90%; text-align:center; font-size:12px; color:var(--text-3); background:var(--raise); padding:6px 12px; border-radius:12px; overflow-wrap:anywhere; }
 .chead .pay { flex:none; }
+.narrow { display:none; }
+@media (max-width:480px) { .chead { gap:8px; } .chead .pay { display:none; } .narrow { display:inline; } }
 .md :deep(p) { margin:0 0 8px; }
 .md :deep(p:last-child) { margin-bottom:0; }
 .md :deep(p.h) { font-weight:700; margin-top:6px; }
@@ -244,7 +259,7 @@ onMounted(load)
 .typing i:nth-child(2) { animation-delay:.2s; }
 .typing i:nth-child(3) { animation-delay:.4s; }
 @keyframes blink { 0%, 80%, 100% { opacity:.25; } 40% { opacity:1; } }
-.composer { padding:10px 16px 20px; }
+.composer { padding:10px 16px calc(20px + var(--sab)); }
 .box { max-width:760px; margin:0 auto; display:flex; align-items:flex-end; gap:10px; background:var(--raise); border-radius:26px; padding:6px 6px 6px 18px; }
 textarea { flex:1; min-width:0; background:none; border:0; outline:none; resize:none; font:inherit; color:var(--text); line-height:1.5; padding:8px 0; max-height:180px; }
 textarea::placeholder { color:var(--text-3); }

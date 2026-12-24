@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import { get, post, put } from '../api'
-import { errText, fmtTokens, loadConvs, store } from '../store'
+import { errText, fmtTokens, loadConvs, schedText, store, sysText } from '../store'
 import { session, toast } from '../session'
 import { payLabel, t, tr } from '../i18n'
 import type { DiscoverPage } from '../api/types/DiscoverPage'
@@ -32,7 +32,7 @@ async function load() {
 }
 onMounted(() => {
   load().catch(() => toast(tr('加载失败')))
-  if (!store.convsLoaded) loadConvs()
+  if (!store.convsLoaded) loadConvs().catch(() => {})
 })
 
 /** 订阅一次每人大约要花多少：按出钱方式估算。 */
@@ -115,12 +115,12 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
     </div>
     <div class="scroll">
       <header class="hello">
-        <h1>{{ greeting }}，{{ name }}</h1>
+        <h1>{{ tr('{0}，{1}', greeting, name) }}</h1>
         <p>{{ tr('订阅别人分享的能力，到点自动收到结果；同一次运行发给所有人，不重复花算力。') }}</p>
       </header>
       <div class="dcats">
         <button :class="{ on: cat === tr('全部') }" @click="cat = tr('全部')">{{ tr('全部') }} <small>{{ page?.items.length ?? 0 }}</small></button>
-        <button v-for="c in page?.categories ?? []" :key="c" :class="{ on: cat === c }" @click="cat = c">{{ c }} <small>{{ counts[c] ?? 0 }}</small></button>
+        <button v-for="c in page?.categories ?? []" :key="c" :class="{ on: cat === c }" @click="cat = c">{{ sysText(c) }} <small>{{ counts[c] ?? 0 }}</small></button>
       </div>
       <div class="dtools">
         <button v-for="p in ['platform', 'split', 'owner']" :key="p" class="pay" :data-pay="p" :class="{ off: !pays.has(p) }" @click="togglePay(p)">{{ payLabel(p) }}</button>
@@ -141,8 +141,8 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
         <article v-for="s in shown" :key="s.id" class="share" :data-pay="s.pay_mode" :class="{ off: !s.enabled }">
           <div class="sh">
             <Mascot :name="mascotFor(s)" :size="44" />
-            <div class="t"><div class="n">{{ s.title }}</div><div class="by">{{ s.owner }} · {{ s.schedule_text }}</div></div>
-            <span class="cat">{{ s.category }}</span>
+            <div class="t"><div class="n">{{ s.title }}</div><div class="by">{{ s.owner }} · {{ schedText(s.schedule_text) }}</div></div>
+            <span class="cat">{{ sysText(s.category) }}</span>
           </div>
           <p v-if="s.description">{{ s.description }}</p>
           <div class="sf">
@@ -162,7 +162,7 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
             <template v-if="isAdmin">
               <span class="sp" />
               <select class="mini" :value="s.pay_mode_override ? s.pay_mode : ''" :aria-label="tr('出钱方式')" @change="adminSet(s, ($event.target as HTMLSelectElement).value || null, s.enabled)">
-                <option value="">{{ tr('跟随默认（') }}{{ payLabel(page?.default_pay_mode) }}）</option>
+                <option value="">{{ tr('跟随默认（{0}）', payLabel(page?.default_pay_mode)) }}</option>
                 <option value="split">{{ payLabel('split') }}</option>
                 <option value="owner">{{ payLabel('owner') }}</option>
                 <option value="platform">{{ payLabel('platform') }}</option>
@@ -185,10 +185,11 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
 .sky::after { content:""; position:absolute; inset:auto 0 0 0; height:60px; background:linear-gradient(transparent,var(--bg)); }
 .moon { position:absolute; top:58px; right:48px; width:42px; height:42px; border-radius:50%; background:radial-gradient(circle at 35% 35%, #FFFEF8, #F8C471 70%); opacity:.55; box-shadow:0 0 40px 8px rgba(248,196,113,.18); }
 :root:not([data-theme="dark"]) .moon { background:radial-gradient(circle at 35% 35%, #fff, #EF82A0 75%); opacity:.35; }
-.bar { position:relative; z-index:2; padding:12px 16px 0; display:flex; align-items:center; gap:8px; }
+@media (min-width:900px) { .bar .back { display:none; } }
+.bar { position:relative; z-index:2; padding:calc(12px + var(--sat)) 16px 0; display:flex; align-items:center; gap:8px; }
 .bar .sp { flex:1; }
 .round.sm { color:var(--text-2); }
-.scroll { flex:1; overflow:auto; position:relative; z-index:1; padding:0 16px 60px; }
+.scroll { flex:1; overflow:auto; position:relative; z-index:1; padding:0 16px calc(60px + var(--sab)); }
 .scroll > * { max-width:860px; margin-left:auto; margin-right:auto; }
 .hello { padding:10px 6px 4px; }
 .hello h1 { font-family:"Noto Serif SC","Songti SC","STSong",serif; font-size:26px; font-weight:700; letter-spacing:1px; line-height:1.25; }
@@ -215,10 +216,10 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
 .sh .by { font-size:12px; color:var(--text-3); }
 .cat { font-size:11px; color:var(--text-3); border:1px solid var(--line); border-radius:6px; padding:0 6px; white-space:nowrap; }
 .share p { font-size:13px; color:var(--text-2); overflow-wrap:anywhere; }
-.sf { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-3); }
-.sf .cost { flex:1; min-width:0; }
+.sf { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:var(--text-3); }
+.sf .cost { flex:1 1 130px; min-width:0; }
 .sf .cost b { color:var(--text); font-weight:600; }
-.sub { height:32px; padding:0 14px; border-radius:10px; background:var(--p); color:var(--bg); font-weight:600; font-size:13px; flex:none; }
+.sub { height:32px; padding:0 14px; border-radius:10px; background:var(--p); color:var(--bg); font-weight:600; font-size:13px; flex:none; margin-left:auto; }
 .sub.done { background:var(--pb); color:var(--p); }
 .ops { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .ops .sp { flex:1; }

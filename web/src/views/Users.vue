@@ -62,6 +62,8 @@ function open(u: User) {
   }
   editing.value = u.id
   Object.assign(edit, { display_name: u.display_name, role: u.role, password: '' })
+  // 额度输入框共用一份状态，换人时清空，避免把上一个人的数字加给下一个人。
+  Object.assign(adj, { amount: '', note: '' })
 }
 
 async function save(u: User) {
@@ -103,7 +105,7 @@ async function adjust(u: User) {
   }
   try {
     const r = await post<{ balance: number }>(`/admin/users/${u.id}/quota`, { amount, note: adj.note || null })
-    toast(tr('{0} {1} token，余额 {2}', amount > 0 ? '已加' : '已扣', fmtTokens(Math.abs(amount)), fmtTokens(r.balance)))
+    toast(tr('{0} {1} token，余额 {2}', amount > 0 ? tr('已加') : tr('已扣'), fmtTokens(Math.abs(amount)), fmtTokens(r.balance)))
     Object.assign(adj, { amount: '', note: '' })
     await load()
   } catch (e) {
@@ -178,13 +180,12 @@ onMounted(load)
 .inl .field { flex:1; min-width:0; }
 label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-3); }
 .field { color:var(--text); }
-select.field { appearance:auto; }
 .acts { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
 .acts .sp { flex:1; }
 .av { width:40px; height:40px; background:var(--accent-soft); color:var(--accent); font-weight:600; }
 .off .k, .off .av { opacity:.55; }
 .tag.warn { color:var(--warn); border-color:var(--warn); }
 .editor { padding:14px; border-top:1px solid var(--line); background:var(--raise); }
-.editor .field { background:var(--surface); }
+.editor .field { background-color:var(--surface); }
 .err { margin-top:10px; }
 </style>
