@@ -359,19 +359,6 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
     )
     .await?
     .ok_or(AppError::NotFound)?;
-    let skill_id = match (t.skill_name, t.skill_body) {
-        (Some(name), Some(body)) => Some(
-            crate::skills::insert_copy(
-                state,
-                user.user.id,
-                &name,
-                t.skill_desc.as_deref().unwrap_or(""),
-                &body,
-            )
-            .await?,
-        ),
-        _ => None,
-    };
     let sched: mobot_core::schedule::Schedule =
         serde_json::from_str(&t.schedule).map_err(|e| AppError::Internal(e.into()))?;
     let spec: api::ScheduleSpec =
@@ -392,7 +379,24 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
         },
     )
     .await?;
-    tasks::create(
+    let skill_id = match (t.skill_name, t.skill_body) {
+        (Some(name), Some(body)) => {
+            let copied = crate::skills::insert_copy(
+                state,
+                user.user.id,
+                &name,
+                t.skill_desc.as_deref().unwrap_or(""),
+                &body,
+            )
+            .await;
+            if copied.is_err() {
+                crate::assistants::delete(state, user, assistant.id).await?;
+            }
+            Some(copied?)
+        }
+        _ => None,
+    };
+    let made = tasks::create(
         state,
         user,
         &api::TaskInput {
@@ -407,5 +411,13 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
             notify_url: None,
         },
     )
-    .await
+    .await;
+    if made.is_err() {
+        // 任务没建成就把刚建的助手和技能副本收回，不留半成品。
+        crate::assistants::delete(state, user, assistant.id).await?;
+        if let Some(id) = skill_id {
+            crate::skills::delete(state, user, id).await?;
+        }
+    }
+    made
 }

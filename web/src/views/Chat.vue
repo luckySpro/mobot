@@ -10,6 +10,7 @@ import { session, toast } from '../session'
 import { errText, fmtTokens, loadConvs, loadUsage, schedText, stateText, store, storeEpoch, sysText } from '../store'
 import { renderMarkdown } from '../md'
 import type { Assistant } from '../api/types/Assistant'
+import type { Conversation } from '../api/types/Conversation'
 import type { Message } from '../api/types/Message'
 import type { ChatStep } from '../api/types/ChatStep'
 import type { ChatEvent } from '../api/types/ChatEvent'
@@ -35,11 +36,13 @@ const confirmDelete = ref(false)
 const scroller = ref<HTMLElement>()
 const input = ref<HTMLTextAreaElement>()
 
-const conv = computed(() => store.convs.find((c) => c.id === id))
+/** 很久以前的话题不在列表里，单独取。 */
+const old = ref<Conversation>()
+const conv = computed(() => store.convs.find((c) => c.id === id) ?? old.value)
 const owner = computed(() => props.assistant ?? store.assistants.find((a) => a.id === conv.value?.assistant_id))
-const isSub = computed(() => !owner.value)
+const isSub = computed(() => conv.value?.kind === 'subscription')
 const face = computed(() => owner.value?.avatar ?? 'yun')
-const who = computed(() => (owner.value ? sysText(owner.value.name) : tr('订阅')))
+const who = computed(() => (owner.value ? sysText(owner.value.name) : isSub.value ? tr('订阅') : ''))
 const title = computed(() => (props.assistant ? who.value : conv.value ? sysText(conv.value.title) : ''))
 const backTo = computed(() => (props.assistant || !owner.value ? { name: 'home' } : { name: 'assistant', params: { id: owner.value.id } }))
 const ideas = [tr('用三句话解释什么是大模型的上下文窗口'), tr('帮我把这周做的事整理成一份周报提纲'), tr('推荐 3 篇适合入门 AI Agent 的文章，并说明理由')]
@@ -94,6 +97,7 @@ async function load() {
   try {
     msgs.value = await get<Message[]>(`/conversations/${id}/messages`)
     if (!store.convsLoaded) await loadConvs()
+    if (!props.assistant && !conv.value) old.value = await get<Conversation>(`/conversations/${id}`)
   } catch (e) {
     if (e instanceof HttpError && e.status === 404) notFound.value = true
     else toast(e instanceof HttpError ? e.message : tr('加载失败'))

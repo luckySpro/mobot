@@ -13,7 +13,7 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -57,7 +57,7 @@ pub fn app(state: AppState) -> Router {
         .route("/assistants/{id}/open", post(chat::open_assistant))
         .route("/search", get(chat::search))
         .route("/conversations", get(chat::list).post(chat::create))
-        .route("/conversations/{id}", delete(chat::delete))
+        .route("/conversations/{id}", get(chat::get).delete(chat::delete))
         .route(
             "/conversations/{id}/messages",
             get(chat::messages).post(chat::send),

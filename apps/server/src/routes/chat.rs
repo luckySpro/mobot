@@ -87,6 +87,14 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(chat::create(&s, &u, &req).await?)))
 }
 
+pub async fn get(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Conversation>> {
+    Ok(Json(chat::owned(&s, &u, id).await?))
+}
+
 pub async fn delete(
     State(s): State<AppState>,
     u: CurrentUser,

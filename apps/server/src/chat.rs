@@ -108,22 +108,24 @@ pub async fn create(
         .filter(|t| !t.is_empty())
         .map(|t| t.chars().take(40).collect::<String>());
     let txn = state.db.write.begin().await?;
-    let empty = sql::scalar(
+    // “空”指什么都看不到：已经并进来的定时结果也算内容，要留在原来的话题里。
+    let current = sql::scalar(
         &txn,
-        "SELECT c.id AS v FROM assistants a JOIN conversations c ON c.id = a.current_conversation_id
-         WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)",
+        "SELECT c.id AS v FROM assistants a JOIN conversations c ON c.id = a.current_conversation_id WHERE a.id = ?",
         vec![aid.into()],
     )
     .await?;
-    let id = if empty > 0 && title.is_none() {
-        // 让“新话题”从现在开始：之前的定时结果留在上一个话题里。
-        exec(
+    let reusable = current > 0
+        && title.is_none()
+        && sql::scalar(
             &txn,
-            "UPDATE conversations SET created_at = ? WHERE id = ?",
-            vec![sql::now().into(), empty.into()],
+            &format!("SELECT EXISTS (SELECT 1 FROM messages m WHERE {TIMELINE}) AS v"),
+            timeline_args(current),
         )
-        .await?;
-        empty
+        .await?
+            == 0;
+    let id = if reusable {
+        current
     } else {
         assistants::new_topic(
             &txn,
@@ -149,7 +151,10 @@ pub async fn delete(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<
     }
     exec(
         &state.db.write,
-        "UPDATE assistants SET current_conversation_id = NULL WHERE current_conversation_id = ?",
+        // 退回最近的话题，之后的定时结果才有地方显示；一个都没有时，下次打开会新建。
+        "UPDATE assistants SET current_conversation_id =
+           (SELECT MAX(c.id) FROM conversations c WHERE c.assistant_id = assistants.id AND c.kind = 'chat')
+         WHERE current_conversation_id = ?",
         vec![id.into()],
     )
     .await?;

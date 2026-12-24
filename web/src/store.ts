@@ -33,12 +33,13 @@ export function stateText(a: Assistant): string {
 /** 刷新助手和话题列表。 */
 export async function loadConvs() {
   const e = epoch
-  try {
-    const [list] = await Promise.all([get<Conversation[]>('/conversations'), loadAssistants()])
+  // 两个请求互不影响：一个失败，另一个的结果照样用上。
+  const convs = get<Conversation[]>('/conversations').then((list) => {
     if (e === epoch) store.convs = list
-  } finally {
-    if (e === epoch) store.convsLoaded = true
-  }
+  })
+  const rs = await Promise.allSettled([convs, loadAssistants()])
+  if (e === epoch) store.convsLoaded = true
+  for (const r of rs) if (r.status === 'rejected') throw r.reason
 }
 
 export async function loadUsage() {

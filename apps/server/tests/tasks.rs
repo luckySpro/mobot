@@ -1255,3 +1255,57 @@ async fn search_finds_messages_and_results_of_own_account_only() {
     let (_, v) = t.call("GET", "/api/search?q=%25", Some(&alice), None).await;
     assert!(v.as_array().unwrap().is_empty(), "% 不当通配符");
 }
+
+#[tokio::test]
+async fn first_results_stay_when_a_new_topic_starts() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let (_, list) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    let aid = list[0]["id"].clone();
+    let first = open(&t, &alice, &aid).await;
+    let new_topic = || {
+        t.call(
+            "POST",
+            "/api/conversations",
+            Some(&alice),
+            Some(json!({"assistant_id": aid})),
+        )
+    };
+    assert_eq!(new_topic().await.1["id"], first, "空话题直接复用");
+
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    // 时间精确到秒，把结果挪到过去，和新话题分开。
+    sql::exec(
+        &t.state.db.write,
+        "UPDATE messages SET created_at = '2026-01-01T00:00:05Z' WHERE conversation_id = ?",
+        vec![task["conversation_id"].as_i64().unwrap().into()],
+    )
+    .await
+    .unwrap();
+    let second = new_topic().await.1["id"].as_i64().unwrap();
+    assert_ne!(second, first, "只有定时结果的话题也不算空");
+    assert_eq!(t.messages(&alice, first).await.len(), 1);
+    assert!(t.messages(&alice, second).await.is_empty());
+
+    // 删掉当前话题后退回上一个，新结果接着显示在那里。
+    let (s, _) = t
+        .call(
+            "DELETE",
+            &format!("/api/conversations/{second}"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    assert_eq!(t.messages(&alice, first).await.len(), 2);
+    assert_eq!(open(&t, &alice, &aid).await, first);
+}
