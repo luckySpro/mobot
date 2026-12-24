@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { del, get, post, put } from '../api'
-import { errText, fmtTokens, loadConvs, relTime, schedText, statusText, sysText, triggerText } from '../store'
+import { errText, fmtTokens, loadAssistants, loadConvs, relTime, schedText, statusText, store, sysText, triggerText } from '../store'
 import { toast } from '../session'
 import { t, tr } from '../i18n'
 import type { Task } from '../api/types/Task'
@@ -28,7 +28,7 @@ const share = reactive({ title: '', description: '', category: '' })
 
 type Kind = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'once'
 const f = reactive({
-  title: '', prompt: '', skill_id: '' as string | number, kind: 'daily' as Kind,
+  assistant_id: null as number | null, title: '', prompt: '', skill_id: '' as string | number, kind: 'daily' as Kind,
   time: '09:00', days: [1] as number[], minutes: 60, at: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
   enabled: true, use_web: false, notify_url: '', notify_hint: null as string | null,
 })
@@ -42,7 +42,7 @@ function fill(x: Task) {
   task.value = x
   const s = x.schedule
   Object.assign(f, {
-    title: x.title, prompt: x.prompt, skill_id: x.skill_id ?? '', kind: s.kind, timezone: x.timezone,
+    assistant_id: x.assistant_id, title: x.title, prompt: x.prompt, skill_id: x.skill_id ?? '', kind: s.kind, timezone: x.timezone,
     enabled: x.enabled, use_web: x.use_web, notify_url: '', notify_hint: x.notify_hint,
   })
   if (s.kind === 'interval') f.minutes = s.minutes
@@ -66,6 +66,8 @@ async function load() {
   models.value = await get<ModelOption[]>('/models').catch(() => [])
   if (isNew.value) {
     const q = route.query
+    if (!store.assistants.length) await loadAssistants().catch(() => {})
+    f.assistant_id = Number(q.assistant) || (store.assistants.find((a) => a.is_primary)?.id ?? null)
     if (q.title) f.title = String(q.title)
     if (q.prompt) f.prompt = String(q.prompt)
     if (q.time) f.time = String(q.time)
@@ -83,7 +85,7 @@ async function save() {
   err.value = ''
   busy.value = true
   const body = {
-    title: f.title, prompt: f.prompt, skill_id: f.skill_id === '' ? null : Number(f.skill_id), schedule: schedule(),
+    assistant_id: f.assistant_id, title: f.title, prompt: f.prompt, skill_id: f.skill_id === '' ? null : Number(f.skill_id), schedule: schedule(),
     timezone: f.timezone || null, enabled: f.enabled, use_web: f.use_web,
     notify_url: f.notify_url.trim() ? f.notify_url.trim() : null,
   }
@@ -116,7 +118,7 @@ async function runNow() {
   if (!task.value) return
   try {
     await post(`/tasks/${task.value.id}/run`, { model_id: runModel.value ? Number(runModel.value) : null })
-    toast(tr('已开始运行，结果会发到任务会话'))
+    toast(tr('已开始运行，结果会发到助手的对话里'))
     setTimeout(loadRuns, 1500)
     setTimeout(loadRuns, 6000)
   } catch (e) {
@@ -180,11 +182,14 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
     <div class="chead">
       <RouterLink :to="{ name: 'tasks' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ isNew ? tr('新建定时任务') : f.title }}</div><div class="s">{{ task ? schedText(task.schedule_text) : tr('定好时间和要做的事') }}</div></div>
-      <RouterLink v-if="task" :to="{ name: 'chat', params: { id: task.conversation_id } }" class="btn sec">{{ tr('打开会话') }}</RouterLink>
+      <RouterLink v-if="task?.assistant_id" :to="{ name: 'assistant', params: { id: task.assistant_id } }" class="btn sec">{{ tr('打开对话') }}</RouterLink>
     </div>
     <div class="pbody"><div class="in">
       <form class="group form" @submit.prevent="save">
         <label>{{ tr('名称') }}<input v-model="f.title" class="field" maxlength="40" :placeholder="tr('如 每日早报')"></label>
+        <label>{{ tr('交给哪个助手') }}
+          <select v-model="f.assistant_id" class="field"><option v-for="a in store.assistants" :key="a.id" :value="a.id">{{ sysText(a.name) }}</option></select>
+        </label>
         <label>{{ tr('每次要做什么') }}<textarea v-model="f.prompt" class="field" rows="4" :placeholder="tr('写清楚要整理什么、发给谁看、格式要求')" /></label>
         <label>{{ tr('使用技能') }}
           <select v-model="f.skill_id" class="field">
@@ -243,7 +248,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           </template>
         </div>
 
-        <div class="gtitle">{{ tr('最近运行') }} <RouterLink :to="{ name: 'results', query: { task: task.id } }">{{ tr('全部') }}</RouterLink></div>
+        <div class="gtitle">{{ tr('最近运行') }} <RouterLink :to="{ name: 'results', query: { task: task.id } }">{{ tr('全部') }}</RouterLink> <RouterLink :to="{ name: 'chat', params: { id: task.conversation_id } }">{{ tr('完整记录') }}</RouterLink></div>
         <div class="group">
           <div v-for="r in runs" :key="r.id" class="item">
             <div class="l">

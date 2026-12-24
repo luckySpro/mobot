@@ -64,6 +64,18 @@ fn dto(r: Row) -> api::Assistant {
 
 /// 默认助手的 id；老账号由迁移建好，新账号第一次用到时建。
 pub async fn primary_id(state: &AppState, user_id: i64) -> AppResult<i64> {
+    // 先查再建：列表会被轮询，不能每次都写库（没有时 scalar 返回 0）。
+    let find = || {
+        scalar(
+            &state.db.write,
+            "SELECT id AS v FROM assistants WHERE user_id = ? AND is_primary = 1",
+            vec![user_id.into()],
+        )
+    };
+    let id = find().await?;
+    if id != 0 {
+        return Ok(id);
+    }
     let now = sql::now();
     exec(
         &state.db.write,
@@ -71,12 +83,7 @@ pub async fn primary_id(state: &AppState, user_id: i64) -> AppResult<i64> {
         vec![user_id.into(), now.clone().into(), now.into()],
     )
     .await?;
-    Ok(scalar(
-        &state.db.write,
-        "SELECT id AS v FROM assistants WHERE user_id = ? AND is_primary = 1",
-        vec![user_id.into()],
-    )
-    .await?)
+    Ok(find().await?)
 }
 
 /// 指定的助手（校验归属），没指定就是默认助手。

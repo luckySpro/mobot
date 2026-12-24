@@ -1,24 +1,27 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
-import { payLabel, t, tr } from '../i18n'
+import { payLabel, tr } from '../i18n'
 import { session, toast } from '../session'
-import { errText, fmtTokens, loadConvs, loadUsage, schedText, store, storeEpoch, sysText } from '../store'
+import { errText, fmtTokens, loadConvs, loadUsage, schedText, stateText, store, storeEpoch, sysText } from '../store'
 import { renderMarkdown } from '../md'
+import type { Assistant } from '../api/types/Assistant'
 import type { Message } from '../api/types/Message'
 import type { ChatEvent } from '../api/types/ChatEvent'
 
 const route = useRoute()
 const router = useRouter()
-const id = Number(route.params.id)
+/** 在助手页里显示当前话题；单独打开 /chat/:id 时显示旧话题、任务记录或订阅。 */
+const props = defineProps<{ conversationId?: number; assistant?: Assistant }>()
+const emit = defineEmits<{ newTopic: [] }>()
+const id = props.conversationId ?? Number(route.params.id)
 const msgs = ref<Message[]>([])
 const loading = ref(true)
 const notFound = ref(false)
-const draft = ref(store.prefill?.id === id ? store.prefill.text : '')
-store.prefill = null
+const draft = ref('')
 const busy = ref(false)
 const blocked = ref<{ code: string; message: string } | null>(null)
 const confirmDelete = ref(false)
@@ -27,6 +30,28 @@ const input = ref<HTMLTextAreaElement>()
 let abort: AbortController | null = null
 
 const conv = computed(() => store.convs.find((c) => c.id === id))
+const owner = computed(() => props.assistant ?? store.assistants.find((a) => a.id === conv.value?.assistant_id))
+const isSub = computed(() => !owner.value)
+const face = computed(() => owner.value?.avatar ?? 'yun')
+const who = computed(() => (owner.value ? sysText(owner.value.name) : tr('订阅')))
+const title = computed(() => (props.assistant ? who.value : conv.value ? sysText(conv.value.title) : ''))
+const backTo = computed(() => (props.assistant || !owner.value ? { name: 'home' } : { name: 'assistant', params: { id: owner.value.id } }))
+const ideas = [tr('用三句话解释什么是大模型的上下文窗口'), tr('帮我把这周做的事整理成一份周报提纲'), tr('推荐 3 篇适合入门 AI Agent 的文章，并说明理由')]
+function useIdea(s: string) {
+  draft.value = s
+  nextTick(() => {
+    autosize()
+    input.value?.focus()
+  })
+}
+// 定时任务的结果会出现在当前话题里：助手有新动静且没在对话时重新取消息。
+watch(() => props.assistant?.updated_at, async () => {
+  if (busy.value || loading.value) return
+  const list = await get<Message[]>(`/conversations/${id}/messages`).catch(() => null)
+  if (!list || busy.value) return
+  msgs.value = list
+  follow()
+})
 const coarse = window.matchMedia('(pointer: coarse)').matches
 
 function scrollDown() {
@@ -61,11 +86,12 @@ async function load() {
 }
 
 const subtitle = computed(() => {
+  if (props.assistant) return stateText(props.assistant) || props.assistant.duty || (props.assistant.is_primary ? tr('通用助手') : '')
   const c = conv.value
-  if (!c) return tr('小墨 · 通用助手')
+  if (!c) return ''
   if (c.kind === 'task') return tr('定时任务 · {0}', schedText(c.schedule_text))
   if (c.kind === 'subscription') return tr('订阅 · {0}', schedText(c.schedule_text))
-  return tr('小墨 · 通用助手')
+  return tr('{0} · 以前的话题', who.value)
 })
 async function runNow() {
   const tid = conv.value?.task_id
@@ -84,7 +110,7 @@ async function runNow() {
 
 function meta(m: Message): string {
   if (m.role !== 'assistant' || m.status !== 'done') return ''
-  const parts = [m.kind === 'result' ? tr('定时结果') : '', m.model ?? '']
+  const parts = [m.kind === 'result' ? m.task_title || tr('定时结果') : '', m.model ?? '']
   if (m.input_tokens != null) parts.push(`${fmtTokens((m.input_tokens ?? 0) + (m.output_tokens ?? 0))} token`)
   if (m.key_source === 'own') parts.push(m.charged ? tr('自有 Key · 扣 {0}', fmtTokens(m.charged)) : tr('自有 Key · 不扣额度'))
   else if (m.charged != null) parts.push(tr('扣 {0}', fmtTokens(m.charged)))
@@ -108,7 +134,7 @@ async function send() {
         scrollDown()
         streaming = {
           id: ev.assistant_id, role: 'assistant', content: '', status: 'streaming', model: ev.model, key_source: ev.key_source,
-          input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at, kind: 'chat', run_id: null,
+          input_tokens: null, output_tokens: null, charged: null, created_at: ev.user_message.created_at, kind: 'chat', run_id: null, task_title: null,
         }
         msgs.value.push(streaming)
         streaming = msgs.value[msgs.value.length - 1]
@@ -156,8 +182,8 @@ async function remove() {
     return toast(errText(e))
   }
   store.convs = store.convs.filter((c) => c.id !== id)
-  toast(tr('会话已删除'))
-  router.replace({ name: 'home' })
+  toast(tr('话题已删除'))
+  router.replace(backTo.value)
 }
 
 onMounted(load)
@@ -166,31 +192,36 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
-      <Mascot :name="conv?.kind === 'subscription' ? 'yun' : 'mo'" :size="36" />
-      <div class="t"><div class="n">{{ conv ? sysText(conv.title) : tr('小墨') }}</div><div class="s">{{ subtitle }}<span v-if="conv?.kind === 'subscription'" class="narrow"> · {{ payLabel(conv.pay_mode) }}</span></div></div>
+      <RouterLink :to="backTo" class="round sm" :class="{ back: assistant || isSub }" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <Mascot :name="face" :size="36" />
+      <div class="t"><div class="n">{{ title }}</div><div class="s">{{ subtitle }}<span v-if="conv?.kind === 'subscription'" class="narrow"> · {{ payLabel(conv.pay_mode) }}</span></div></div>
       <span v-if="conv?.kind === 'subscription'" class="pay" :data-pay="conv.pay_mode">{{ payLabel(conv.pay_mode) }}</span>
       <template v-if="conv?.kind === 'task' && conv.task_id">
         <button class="round sm" :aria-label="tr('立即运行')" @click="runNow"><Icon name="play" :size="18" /></button>
         <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" :aria-label="tr('任务设置')"><Icon name="sliders" :size="18" /></RouterLink>
       </template>
-      <button v-if="!notFound" class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? tr('再点一次确认删除') : tr('删除会话')" @click="remove">
+      <template v-if="assistant">
+        <button class="round sm" :aria-label="tr('开始新话题')" :title="tr('开始新话题')" :disabled="busy" @click="emit('newTopic')"><Icon name="plus" :size="20" /></button>
+        <RouterLink :to="{ name: 'assistant-info', params: { id: assistant.id } }" class="round sm infob" :aria-label="tr('助手资料')"><Icon name="more" /></RouterLink>
+      </template>
+      <button v-else-if="!notFound && conv?.kind !== 'task'" class="round sm del" :class="{ warn: confirmDelete }" :aria-label="confirmDelete ? tr('再点一次确认删除') : tr('删除话题')" @click="remove">
         <span v-if="confirmDelete" class="cf">{{ tr('确认删除') }}</span><Icon v-else name="trash" :size="20" />
       </button>
     </div>
     <div ref="scroller" class="msgs">
       <div class="wrap">
         <p v-if="loading" class="empty">{{ tr('加载中…') }}</p>
-        <p v-else-if="notFound" class="empty">{{ tr('会话不存在或已删除。') }}</p>
+        <p v-else-if="notFound" class="empty">{{ tr('话题不存在或已删除。') }}</p>
         <template v-else>
-          <div v-if="!msgs.length" class="bot"><Mascot name="mo" :size="32" /><div class="col"><div class="txt">
-            {{ tr('你好，') }}{{ session.user?.display_name || session.user?.username }}{{ tr('。我是小墨，有什么想问的、想让我定时帮你做的，直接说就好。') }}
-          </div></div></div>
+          <div v-if="!msgs.length" class="bot"><Mascot :name="face" :size="32" /><div class="col">
+            <div class="txt">{{ tr('你好，{0}。我是{1}，有什么事直接说就好。', session.user?.display_name || session.user?.username, who) }}</div>
+            <div v-if="assistant?.is_primary" class="ideas"><button v-for="i in ideas" :key="i" @click="useIdea(i)">{{ i }}</button></div>
+          </div></div>
           <template v-for="m in msgs" :key="m.id">
             <div v-if="m.kind === 'notice'" class="notice">{{ m.content }}</div>
             <div v-else-if="m.role === 'user'" class="me-msg">{{ m.content }}</div>
             <div v-else class="bot">
-              <Mascot name="mo" :size="32" />
+              <Mascot :name="face" :size="32" />
               <div class="col">
                 <div v-if="m.status === 'error'" class="card errc"><div class="ch">{{ tr('没有完成') }}</div><p>{{ m.content }}</p></div>
                 <div v-else class="txt md">
@@ -214,7 +245,7 @@ onMounted(load)
     </div>
     <div v-if="!notFound" class="composer"><div class="box">
       <textarea
-        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'chat' || !conv ? t('send') + tr('（输入 / 使用技能）') : tr('对结果追问')" :aria-label="tr('消息')"
+        ref="input" v-model="draft" rows="1" :placeholder="conv?.kind === 'task' || isSub ? tr('对结果追问') : tr('交代一件事，输入 / 使用技能')" :aria-label="tr('消息')"
         @input="autosize" @keydown="onKey"
       />
       <button class="send" :aria-label="tr('发送')" :disabled="busy || !draft.trim()" @click="send"><Icon name="send" /></button>
@@ -226,6 +257,9 @@ onMounted(load)
 
 <style scoped>
 .round.sm { color:var(--text-2); }
+@media (min-width:1200px) { .infob { display:none; } }
+.ideas { display:flex; flex-direction:column; align-items:flex-start; gap:8px; margin-top:6px; }
+.ideas button { text-align:left; padding:9px 14px; border-radius:14px; background:var(--surface); border:1px solid var(--line); color:var(--text-2); font-size:14px; }
 .del.warn { width:auto; padding:0 12px; border-radius:12px; background:var(--danger-bg); color:var(--danger); font-size:13px; font-weight:600; }
 .msgs { flex:1; overflow:auto; padding:18px 16px 24px; }
 .wrap { max-width:760px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }

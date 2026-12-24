@@ -167,7 +167,7 @@ onMounted(() => {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('模型与密钥') }}</div><div class="s">{{ isAdmin ? tr('平台模型由你维护；也可以填写自己的 Key') : tr('可以填写自己的 Key，不占用平台额度') }}</div></div>
     </div>
     <div class="pbody"><div class="in">

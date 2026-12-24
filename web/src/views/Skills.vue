@@ -113,7 +113,7 @@ async function runTrial(id: number) {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('skills') }}</div><div class="s">{{ tr('导入 SKILL.md，在对话里输入“/技能名”或在定时任务里选用') }}</div></div>
     </div>
     <div class="pbody"><div class="in">

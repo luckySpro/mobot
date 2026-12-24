@@ -10,6 +10,9 @@ export const router = createRouter({
       component: () => import('./views/Shell.vue'),
       children: [
         { path: '', name: 'home', component: () => import('./views/Welcome.vue') },
+        { path: 'a/:id', name: 'assistant', component: () => import('./views/AssistantPage.vue') },
+        { path: 'a/:id/info', name: 'assistant-info', component: () => import('./views/AssistantPage.vue') },
+        { path: 'me', name: 'me', component: () => import('./views/Me.vue') },
         { path: 'chat/:id', name: 'chat', component: () => import('./views/Chat.vue') },
         { path: 'discover', name: 'discover', component: () => import('./views/Discover.vue') },
         { path: 'tasks', name: 'tasks', component: () => import('./views/Tasks.vue') },
@@ -39,7 +42,6 @@ router.beforeEach((to) => {
   }
   if (!session.user) return { name: 'login', query: to.fullPath === '/' ? {} : { next: to.fullPath } }
   if (to.meta.admin && session.user.role !== 'admin') return { name: 'home' }
-  session.drawer = false
   return true
 })
 

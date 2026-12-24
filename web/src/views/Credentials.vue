@@ -54,7 +54,7 @@ async function remove(id: number) {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('credentials') }}</div><div class="s">{{ tr('任务联网时，服务端按域名自动带上你的凭证，模型看不到明文') }}</div></div>
       <button class="btn pri" @click="open()"><Icon name="plus" :size="18" />{{ tr('添加') }}</button>
     </div>

@@ -7,7 +7,6 @@ import { resetStore } from './store'
 export const session = reactive({
   user: null as User | null,
   ready: false,
-  drawer: false,
   offline: false,
   toast: '' as string,
   theme: (document.documentElement.dataset.theme || 'dark') as 'dark' | 'light',
@@ -37,7 +36,6 @@ export async function logout() {
   }
   setToken(null)
   session.user = null
-  session.drawer = false
   resetStore()
 }
 

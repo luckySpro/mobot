@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { tr } from '../i18n'
 import { onMounted, reactive, ref } from 'vue'
+import SegNav from '../components/SegNav.vue'
 import Icon from '../components/Icon.vue'
 import { get, patch, post, HttpError } from '../api'
 import { fmtTime, session, toast } from '../session'
@@ -119,11 +120,12 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('用户管理') }}</div><div class="s">{{ list.length }} {{ tr('个账号 · 新用户默认获得赠送额度') }}</div></div>
       <button class="btn pri" @click="creating = !creating; err = ''"><Icon name="plus" :size="18" />{{ tr('新建') }}</button>
     </div>
     <div class="pbody"><div class="in">
+      <SegNav :items="[{ name: 'users', label: tr('用户') }, { name: 'codes', label: tr('兑换码') }]" />
       <form v-if="creating" class="group pad" @submit.prevent="create">
         <div class="grid2">
           <label>{{ tr('用户名') }}<input v-model="form.username" class="field" :placeholder="tr('3–32 位小写字母、数字、- 或 _')" autocomplete="off" autocapitalize="off"></label>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import SegNav from '../components/SegNav.vue'
 import Icon from '../components/Icon.vue'
+import Mascot from '../components/Mascot.vue'
 import { get, post } from '../api'
-import { errText, fmtTokens, relTime, statusText, triggerText } from '../store'
+import { errText, fmtTokens, relTime, statusText, store, sysText, triggerText } from '../store'
 import { toast } from '../session'
 import { renderMarkdown } from '../md'
 import { diffLines } from '../diff'
@@ -17,7 +19,9 @@ const runs = ref<Run[] | null>(null)
 const tasks = ref<Task[]>([])
 const models = ref<ModelOption[]>([])
 const filter = ref<string>(route.query.task ? String(route.query.task) : '')
-const open = ref<Set<number>>(new Set())
+const runId = Number(route.query.run) || null
+const assistantId = Number(route.query.assistant) || null
+const open = ref<Set<number>>(new Set(runId ? [runId] : []))
 const rerunFor = ref<number | null>(null)
 const rerunModel = ref('')
 const reviseFor = ref<number | null>(null)
@@ -27,7 +31,7 @@ const busy = ref(false)
 const pick = ref<number[]>([])
 
 async function load() {
-  const q = filter.value ? `?task_id=${filter.value}&limit=200` : '?limit=200'
+  const q = filter.value ? `?task_id=${filter.value}&limit=200` : assistantId ? `?assistant_id=${assistantId}&limit=200` : '?limit=200'
   runs.value = await get<Run[]>(`/runs${q}`)
 }
 const reload = () => load().catch(() => toast(tr('加载失败')))
@@ -36,7 +40,10 @@ onMounted(async () => {
   tasks.value = await get<Task[]>('/tasks').catch(() => [])
   models.value = await get<ModelOption[]>('/models').catch(() => [])
   await load().catch(() => toast(tr('加载失败')))
+  if (runId) nextTick(() => document.getElementById(`run-${runId}`)?.scrollIntoView({ block: 'start' }))
 })
+/** 结果来自哪个助手；助手列表还没加载时先不显示形象。 */
+const faceOf = (r: Run) => store.assistants.find((a) => a.id === r.assistant_id)
 const shown = computed(() => runs.value ?? [])
 
 function toggle(id: number) {
@@ -114,14 +121,14 @@ const diffStat = computed(() => {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('results') }}</div><div class="s">{{ tr('每次运行的结果都保留，可以换模型重跑后对比') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
+      <SegNav :items="[{ name: 'results', label: tr('结果') }, { name: 'tasks', label: t('tasks') }]" />
       <div class="row bar">
         <select v-model="filter" class="field" :aria-label="tr('按任务筛选')">
-          <option value="">{{ tr('全部任务') }}</option>
-          <option v-for="x in tasks" :key="x.id" :value="String(x.id)">{{ x.title }}</option>
+          <option value="">{{ assistantId ? tr('这个助手的全部任务') : tr('全部任务') }}</option>
+          <option v-for="x in tasks.filter((x) => !assistantId || x.assistant_id === assistantId)" :key="x.id" :value="String(x.id)">{{ x.title }}</option>
         </select>
         <button class="round" :aria-label="tr('刷新')" @click="reload"><Icon name="refresh" :size="20" /></button>
       </div>
@@ -136,11 +143,12 @@ const diffStat = computed(() => {
       </section>
       <p v-if="!runs" class="empty">{{ tr('加载中…') }}</p>
       <p v-else-if="!shown.length" class="empty">{{ tr('还没有结果。去“定时任务”里建一个，或点“立即运行”。') }}</p>
-      <article v-for="r in shown" :key="r.id" class="res" :data-pay="r.pay_mode ?? undefined" :class="{ shared: r.pay_mode }">
+      <article v-for="r in shown" :id="`run-${r.id}`" :key="r.id" class="res" :data-pay="r.pay_mode ?? undefined" :class="{ shared: r.pay_mode }">
         <header>
+          <Mascot v-if="faceOf(r)" :name="faceOf(r)!.avatar" :size="36" />
           <div class="l">
             <div class="k">{{ r.task_title }} <span class="v">#{{ r.id }}</span></div>
-            <div class="d">{{ triggerText[r.trigger] ?? r.trigger }} · {{ relTime(r.started_at) }} · {{ r.model ?? '—' }}
+            <div class="d"><template v-if="faceOf(r)">{{ sysText(faceOf(r)!.name) }} · </template>{{ triggerText[r.trigger] ?? r.trigger }} · {{ relTime(r.started_at) }} · {{ r.model ?? '—' }}
               <template v-if="r.cost != null"> · {{ fmtTokens(r.cost) }} token</template>
               <template v-if="r.fetches">{{ ' ' }}{{ tr('· 联网') }} {{ r.fetches }} {{ tr('次') }}</template>
             </div>

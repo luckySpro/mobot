@@ -62,7 +62,7 @@ onMounted(() => load().catch((e) => toast(e instanceof HttpError ? e.message : t
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('用量与充值') }}</div><div class="s">{{ tr('额度以 token 计，每次调用按实际用量 × 模型倍率扣减') }}</div></div>
     </div>
     <div class="pbody"><div class="in">

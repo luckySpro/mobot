@@ -71,7 +71,7 @@ async function runCheck() {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('egress') }}</div><div class="s">{{ tr('控制任务能访问哪些网站，以及技能脚本的隔离运行') }}</div></div>
       <button class="btn pri" @click="open()"><Icon name="plus" :size="18" />{{ tr('添加站点') }}</button>
     </div>

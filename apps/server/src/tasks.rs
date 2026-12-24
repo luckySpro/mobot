@@ -1008,7 +1008,7 @@ async fn fail(
     if !t.notify_url.is_empty()
         && let Ok(url) = state.crypto.decrypt(&t.notify_url)
     {
-        notify::webhook(state, &url, "", &&text).await;
+        notify::webhook(state, &url, "", &text).await;
     }
     Ok(())
 }

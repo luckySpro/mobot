@@ -82,8 +82,8 @@ async function copy(s: Share) {
   try {
     const x = await post<Task>(`/shares/${s.id}/copy`)
     loadConvs()
-    toast(tr('已复制成你的任务，改好后记得启用'))
-    router.push({ name: 'task', params: { id: x.id } })
+    toast(tr('已复制成新助手，任务默认暂停，改好后记得启用'))
+    router.push({ name: 'assistant', params: { id: x.assistant_id } })
   } catch (e) {
     toast(errText(e, tr('复制失败')))
   }
@@ -109,7 +109,6 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
       <span class="moon" />
     </div>
     <div class="bar">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <span class="sp" />
       <RouterLink :to="{ name: 'tasks' }" class="btn sec"><Icon name="share" :size="16" />{{ tr('分享我的任务') }}</RouterLink>
     </div>
@@ -158,7 +157,7 @@ async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
             <button v-else class="sub" :disabled="!s.enabled" @click="subscribe(s)">{{ tr('订阅') }}</button>
           </div>
           <div class="ops">
-            <button v-if="!s.mine" class="lnk" @click="copy(s)"><Icon name="copy" :size="14" />{{ tr('复制成我的任务') }}</button>
+            <button v-if="!s.mine" class="lnk" @click="copy(s)"><Icon name="copy" :size="14" />{{ tr('复制成我的助手') }}</button>
             <template v-if="isAdmin">
               <span class="sp" />
               <select class="mini" :value="s.pay_mode_override ? s.pay_mode : ''" :aria-label="tr('出钱方式')" @change="adminSet(s, ($event.target as HTMLSelectElement).value || null, s.enabled)">

@@ -1,26 +1,40 @@
 import { reactive } from 'vue'
-import { get, post } from './api'
+import { get } from './api'
 import { i18n, locale, tr } from './i18n'
+import type { Assistant } from './api/types/Assistant'
 import type { Conversation } from './api/types/Conversation'
 import type { UsageSummary } from './api/types/UsageSummary'
 
-/** 会话列表与额度的共享状态，抽屉、列表和聊天页共用。 */
+/** 助手、话题与额度的共享状态，列表和各页共用。 */
 export const store = reactive({
+  assistants: [] as Assistant[],
   convs: [] as Conversation[],
   convsLoaded: false,
   usage: null as UsageSummary | null,
-  /** 从欢迎页带进某个新会话输入框的文字，只给对应会话用一次。 */
-  prefill: null as { id: number; text: string } | null,
 })
 
 let epoch = 0
 /** 每次退出或换账号加一；请求返回时若已变化，说明结果属于上一个账号，丢弃。 */
 export const storeEpoch = () => epoch
 
+export async function loadAssistants() {
+  const e = epoch
+  const list = await get<Assistant[]>('/assistants')
+  if (e === epoch) store.assistants = list
+}
+
+/** 列表里显示的状态说明；空闲时为空。 */
+export function stateText(a: Assistant): string {
+  if (a.state === 'working') return a.state_task ? tr('正在运行“{0}”', a.state_task) : tr('正在回复')
+  if (a.state === 'failed') return tr('“{0}”运行失败', a.state_task ?? '')
+  return ''
+}
+
+/** 刷新助手和话题列表。 */
 export async function loadConvs() {
   const e = epoch
   try {
-    const list = await get<Conversation[]>('/conversations')
+    const [list] = await Promise.all([get<Conversation[]>('/conversations'), loadAssistants()])
     if (e === epoch) store.convs = list
   } finally {
     if (e === epoch) store.convsLoaded = true
@@ -33,24 +47,17 @@ export async function loadUsage() {
     const u = await get<UsageSummary>('/me/usage?limit=30')
     if (e === epoch) store.usage = u
   } catch {
-    /* 抽屉里的额度卡片失败时不打断主流程 */
+    /* 额度显示失败时不打断主流程 */
   }
 }
 
 /** 退出或换账号时清空，避免下一个人看到上一个人的会话。 */
 export function resetStore() {
   epoch++
-  store.prefill = null
+  store.assistants = []
   store.convs = []
   store.convsLoaded = false
   store.usage = null
-}
-
-export async function newConversation(): Promise<Conversation> {
-  const e = epoch
-  const c = await post<Conversation>('/conversations', {})
-  if (e === epoch) store.convs.unshift(c)
-  return c
 }
 
 export function fmtTokens(n: number): string {
@@ -88,9 +95,9 @@ export const triggerText = lazy({
   schedule: '定时', manual: '手动', retry: '重试', catchup: '补跑',
 })
 
-/** 服务端写入的固定文字（默认会话名、赠送备注、内置分类），按界面语言显示；其他内容原样返回。 */
+/** 服务端写入的固定文字（默认助手名、默认话题名、赠送备注、内置分类），按界面语言显示；其他内容原样返回。 */
 const sysWords = lazy({
-  新会话: '新会话', 开户赠送: '开户赠送', '开户赠送（补发）': '开户赠送（补发）',
+  小墨: '小墨', 新会话: '新话题', 开户赠送: '开户赠送', '开户赠送（补发）': '开户赠送（补发）',
   资讯: '资讯', 金融: '金融', 学习: '学习', 开发: '开发', 工作: '工作', 生活: '生活',
 })
 export const sysText = (s: string): string => sysWords[s] ?? s

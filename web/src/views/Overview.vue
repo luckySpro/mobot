@@ -26,7 +26,7 @@ const max = (rows: UsageRow[]) => Math.max(1, ...rows.map((r) => r.tokens))
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('overview') }}</div><div class="s">{{ tr('所有用户的 token 用量与扣减（含自有 Key 的用量，不扣额度）') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
