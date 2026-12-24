@@ -5,6 +5,7 @@ import { del, get, post, put } from '../api'
 import { errText, relTime } from '../store'
 import { toast } from '../session'
 import { t, tr } from '../i18n'
+import { useConfirm } from '../confirm'
 import type { Credential } from '../api/types/Credential'
 import type { EgressEntry } from '../api/types/EgressEntry'
 
@@ -13,6 +14,7 @@ const log = ref<EgressEntry[]>([])
 const editing = ref<number | 'new' | null>(null)
 const f = reactive({ name: '', domain: '', header_name: 'Authorization', value: '' })
 const err = ref('')
+const { armed, confirmed } = useConfirm()
 
 async function load() {
   ;[list.value, log.value] = await Promise.all([get<Credential[]>('/credentials'), get<EgressEntry[]>('/egress-log')])
@@ -38,9 +40,14 @@ async function save() {
   }
 }
 async function remove(id: number) {
-  await del(`/credentials/${id}`)
-  await load()
-  toast(tr('已删除'))
+  if (!confirmed(id)) return
+  try {
+    await del(`/credentials/${id}`)
+    await load()
+    toast(tr('已删除'))
+  } catch (e) {
+    toast(errText(e))
+  }
 }
 </script>
 
@@ -67,8 +74,8 @@ async function remove(id: number) {
         <div v-for="c in list" :key="c.id" class="item">
           <span class="ic"><Icon name="key" :size="18" /></span>
           <div class="l"><div class="k">{{ c.name }}</div><div class="d">{{ c.domain }} · {{ c.header_name }}: {{ c.value_hint }} {{ tr('· 占位符') }} <code>{{ '{' + '{cred:' + c.name + '}' + '}' }}</code> · {{ relTime(c.updated_at) }}</div></div>
-          <button class="round sm" :aria-label="tr('编辑')" @click="open(c)"><Icon name="edit" :size="18" /></button>
-          <button class="round sm" :aria-label="t('delete')" @click="remove(c.id)"><Icon name="trash" :size="18" /></button>
+          <div class="ib"><button class="round sm" :aria-label="tr('编辑')" @click="open(c)"><Icon name="edit" :size="18" /></button>
+          <button class="round sm" :class="{ warn: armed === c.id }" :aria-label="armed === c.id ? tr('再点一次确认删除') : t('delete')" @click="remove(c.id)"><Icon name="trash" :size="18" /></button></div>
         </div>
         <p v-if="!list.length" class="empty">{{ tr('还没有凭证。需要登录才能看的网站或接口，可以在这里保存令牌。') }}</p>
       </div>
@@ -77,7 +84,7 @@ async function remove(id: number) {
         <div v-for="e in log" :key="e.id" class="item">
           <span class="dot" :class="{ bad: e.blocked || (e.status ?? 0) >= 400 }" />
           <div class="l"><div class="k url">{{ e.url }}</div>
-            <div class="d">{{ relTime(e.created_at) }}<template v-if="e.status"> {{ tr('· 状态') }} {{ e.status }}</template><template v-if="e.credential"> {{ tr('· 用了凭证“') }}{{ e.credential }}”</template><template v-if="e.reason"> · {{ e.blocked ? tr('已拦截：') : '' }}{{ e.reason }}</template></div>
+            <div class="d">{{ relTime(e.created_at) }}<template v-if="e.status">{{ ' ' }}{{ tr('· 状态') }} {{ e.status }}</template><template v-if="e.credential">{{ ' ' }}{{ tr('· 用了凭证“') }}{{ e.credential }}”</template><template v-if="e.reason"> · {{ e.blocked ? tr('已拦截：') : '' }}{{ e.reason }}</template></div>
           </div>
         </div>
         <p v-if="!log.length" class="empty">{{ tr('还没有联网记录') }}</p>
@@ -87,7 +94,7 @@ async function remove(id: number) {
 </template>
 
 <style scoped>
-.round.sm { color:var(--text-2); }
+.round.sm:not(.warn) { color:var(--text-2); }
 .grow { flex:1 1 200px; }
 .ic { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; background:var(--accent-soft); color:var(--accent); flex:none; }
 .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); flex:none; }

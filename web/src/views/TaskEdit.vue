@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { del, get, post, put } from '../api'
-import { errText, loadConvs, relTime, statusText, triggerText } from '../store'
+import { errText, fmtTokens, loadConvs, relTime, schedText, statusText, sysText, triggerText } from '../store'
 import { toast } from '../session'
 import { t, tr } from '../i18n'
 import type { Task } from '../api/types/Task'
@@ -130,14 +130,19 @@ async function remove() {
     setTimeout(() => (confirmDel.value = false), 3000)
     return
   }
-  await del(`/tasks/${task.value!.id}`)
+  try {
+    await del(`/tasks/${task.value!.id}`)
+  } catch (e) {
+    return toast(errText(e))
+  }
   loadConvs()
   toast(tr('已删除'))
   router.replace({ name: 'tasks' })
 }
 
 async function openShare() {
-  const d = await get<DiscoverPage>('/discover')
+  const d = await get<DiscoverPage>('/discover').catch((e) => void toast(errText(e, tr('加载失败'))))
+  if (!d) return
   cats.value = d.categories
   share.category ||= d.categories[0] ?? ''
   share.title ||= f.title
@@ -155,9 +160,13 @@ async function doShare() {
 }
 async function unshare() {
   if (!task.value?.share_id) return
-  await del(`/shares/${task.value.share_id}`)
-  fill(await get<Task>(`/tasks/${task.value.id}`))
-  toast(tr('已停止分享，订阅者会收到说明'))
+  try {
+    await del(`/shares/${task.value.share_id}`)
+    fill(await get<Task>(`/tasks/${task.value.id}`))
+    toast(tr('已停止分享，订阅者会收到说明'))
+  } catch (e) {
+    toast(errText(e))
+  }
 }
 
 function toggleDay(d: number) {
@@ -170,7 +179,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
   <div class="page">
     <div class="chead">
       <RouterLink :to="{ name: 'tasks' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
-      <div class="t"><div class="n">{{ isNew ? tr('新建定时任务') : f.title }}</div><div class="s">{{ task ? task.schedule_text : tr('定好时间和要做的事') }}</div></div>
+      <div class="t"><div class="n">{{ isNew ? tr('新建定时任务') : f.title }}</div><div class="s">{{ task ? schedText(task.schedule_text) : tr('定好时间和要做的事') }}</div></div>
       <RouterLink v-if="task" :to="{ name: 'chat', params: { id: task.conversation_id } }" class="btn sec">{{ tr('打开会话') }}</RouterLink>
     </div>
     <div class="pbody"><div class="in">
@@ -180,7 +189,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
         <label>{{ tr('使用技能') }}
           <select v-model="f.skill_id" class="field">
             <option value="">{{ tr('不使用') }}</option>
-            <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}（{{ s.class }} {{ tr('类）') }}</option>
+            <option v-for="s in skills" :key="s.id" :value="s.id">{{ tr('{0}（{1} 类）', s.name, s.class) }}</option>
           </select>
         </label>
         <div class="lbl">{{ tr('什么时候运行') }}
@@ -215,7 +224,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <div class="row">
             <select v-model="runModel" class="field grow" :aria-label="tr('模型')">
               <option value="">{{ tr('默认模型') }}</option>
-              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }} · ×{{ m.multiplier }}</option>
             </select>
             <button class="btn pri" @click="runNow"><Icon name="play" :size="16" />{{ tr('立即运行') }}</button>
           </div>
@@ -239,7 +248,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <div v-for="r in runs" :key="r.id" class="item">
             <div class="l">
               <div class="k">{{ triggerText[r.trigger] ?? r.trigger }} · {{ r.model ?? '—' }}</div>
-              <div class="d">{{ relTime(r.started_at) }}<template v-if="r.cost != null"> · {{ r.cost }} token</template><template v-if="r.recipients > 1"> {{ tr('· 发给') }} {{ r.recipients }} {{ tr('人') }}</template><template v-if="r.error"> · {{ r.error }}</template></div>
+              <div class="d">{{ relTime(r.started_at) }}<template v-if="r.cost != null"> · {{ fmtTokens(r.cost) }} token</template><template v-if="r.recipients > 1">{{ ' ' }}{{ tr('· 发给') }} {{ r.recipients }} {{ tr('人') }}</template><template v-if="r.error"> · {{ r.error }}</template></div>
             </div>
             <span class="status" :class="r.status">{{ statusText[r.status] ?? r.status }}</span>
           </div>
@@ -254,7 +263,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
         <div class="form">
           <label>{{ tr('标题') }}<input v-model="share.title" class="field" maxlength="40"></label>
           <label>{{ tr('简介') }}<textarea v-model="share.description" class="field" rows="3" maxlength="300" :placeholder="tr('一两句话说明能得到什么')" /></label>
-          <label>{{ tr('分类') }}<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select></label>
+          <label>{{ tr('分类') }}<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ sysText(c) }}</option></select></label>
           <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">{{ tr('分享') }}</button></div>
         </div>
       </form>
@@ -266,8 +275,8 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
 .round.sm { color:var(--text-2); }
 .grow { flex:1 1 160px; }
 .sp { flex:1; }
-.days { gap:6px; }
-.day { width:38px; height:38px; border-radius:50%; background:var(--raise); color:var(--text-2); font-size:14px; }
+.days.row { gap:6px; }
+.day { flex:none; width:38px; height:38px; border-radius:50%; background:var(--raise); color:var(--text-2); font-size:14px; }
 .day.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
 .form p { font-size:14px; color:var(--text-2); }
 .gtitle a { margin-left:6px; font-size:12px; }

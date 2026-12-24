@@ -5,6 +5,7 @@ import { del, get, post, put } from '../api'
 import { errText, relTime } from '../store'
 import { toast } from '../session'
 import { t, tr } from '../i18n'
+import { useConfirm } from '../confirm'
 import type { SitePolicy } from '../api/types/SitePolicy'
 import type { SandboxCheck } from '../api/types/SandboxCheck'
 
@@ -12,6 +13,7 @@ const list = ref<SitePolicy[] | null>(null)
 const editing = ref<number | 'new' | null>(null)
 const f = reactive({ domain: '', level: 'public', note: '' })
 const err = ref('')
+const { armed, confirmed } = useConfirm()
 const check = ref<SandboxCheck | null>(null)
 const checking = ref(false)
 
@@ -44,9 +46,14 @@ async function save() {
   }
 }
 async function remove(id: number) {
-  await del(`/admin/site-policies/${id}`)
-  await load()
-  toast(tr('已删除'))
+  if (!confirmed(id)) return
+  try {
+    await del(`/admin/site-policies/${id}`)
+    await load()
+    toast(tr('已删除'))
+  } catch (e) {
+    toast(errText(e))
+  }
 }
 async function runCheck() {
   checking.value = true
@@ -94,8 +101,8 @@ async function runCheck() {
         <div v-for="p in list" :key="p.id" class="item">
           <span class="badge" :class="p.level">{{ levels[p.level]?.label ?? p.level }}</span>
           <div class="l"><div class="k">{{ p.domain }}</div><div class="d">{{ p.note || tr('没有备注') }} · {{ relTime(p.updated_at) }}</div></div>
-          <button class="round sm" :aria-label="tr('编辑')" @click="open(p)"><Icon name="edit" :size="18" /></button>
-          <button class="round sm" :aria-label="t('delete')" @click="remove(p.id)"><Icon name="trash" :size="18" /></button>
+          <div class="ib"><button class="round sm" :aria-label="tr('编辑')" @click="open(p)"><Icon name="edit" :size="18" /></button>
+          <button class="round sm" :class="{ warn: armed === p.id }" :aria-label="armed === p.id ? tr('再点一次确认删除') : t('delete')" @click="remove(p.id)"><Icon name="trash" :size="18" /></button></div>
         </div>
         <p v-if="!list.length" class="empty">{{ tr('还没有站点策略，所有公开站点按默认级别处理。') }}</p>
       </div>
@@ -111,7 +118,7 @@ async function runCheck() {
 </template>
 
 <style scoped>
-.round.sm { color:var(--text-2); }
+.round.sm:not(.warn) { color:var(--text-2); }
 .grow { flex:1 1 200px; }
 .item .k { overflow-wrap:anywhere; }
 .legend { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
@@ -120,7 +127,7 @@ async function runCheck() {
 .lv.block b, .badge.block { color:var(--danger); }
 .lv.public b, .badge.public { color:var(--warn); }
 .lv.auth b, .badge.auth { color:var(--accent); }
-.badge { font-size:12px; padding:3px 8px; border-radius:999px; background:var(--raise); white-space:nowrap; font-weight:600; }
+.badge { height:auto; font-size:12px; padding:3px 8px; border-radius:999px; background:var(--raise); white-space:nowrap; font-weight:600; }
 .badge.block { background:var(--danger-bg); }
 .badge.public { background:var(--warn-bg); }
 .badge.auth { background:var(--accent-soft); }

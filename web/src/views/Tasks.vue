@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get } from '../api'
-import { relTime, statusText } from '../store'
+import { relTime, schedText, statusText } from '../store'
 import { toast } from '../session'
 import { t, tr, locale } from '../i18n'
 import type { Task } from '../api/types/Task'
@@ -41,8 +41,8 @@ function ideaQuery(i: (typeof ideas)[number]) {
             <span class="ic" :class="{ off: !x.enabled }"><Icon name="clock" :size="20" /></span>
             <div class="l">
               <div class="k">{{ x.title }} <span v-if="x.share_id" class="tag">{{ tr('已分享') }}</span> <span v-if="!x.enabled" class="tag">{{ tr('已暂停') }}</span></div>
-              <div class="d">{{ x.schedule_text }}<template v-if="x.skill_name"> {{ tr('· 技能') }} {{ x.skill_name }}</template><template v-if="x.use_web"> {{ tr('· 联网') }}</template>
-                <template v-if="x.next_run_at"> {{ tr('· 下次') }} {{ new Date(x.next_run_at).toLocaleString(locale(), { timeZone: x.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) }}</template></div>
+              <div class="d">{{ schedText(x.schedule_text) }}<template v-if="x.skill_name">{{ ' ' }}{{ tr('· 技能') }} {{ x.skill_name }}</template><template v-if="x.use_web">{{ ' ' }}{{ tr('· 联网') }}</template>
+                <template v-if="x.next_run_at">{{ ' ' }}{{ tr('· 下次') }} {{ new Date(x.next_run_at).toLocaleString(locale(), { timeZone: x.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) }}</template></div>
             </div>
             <span v-if="x.last_status" class="status" :class="x.last_status">{{ statusText[x.last_status] ?? x.last_status }}<template v-if="x.last_run_at"> · {{ relTime(x.last_run_at) }}</template></span>
           </RouterLink>

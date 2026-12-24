@@ -32,9 +32,22 @@ export const router = createRouter({
 })
 
 router.beforeEach((to) => {
-  if (to.meta.public) return session.user ? { name: 'home' } : true
+  if (to.meta.public) {
+    if (!session.user) return true
+    const next = to.query.next
+    return typeof next === 'string' && /^\/(?!\/)/.test(next) ? next : { name: 'home' }
+  }
   if (!session.user) return { name: 'login', query: to.fullPath === '/' ? {} : { next: to.fullPath } }
   if (to.meta.admin && session.user.role !== 'admin') return { name: 'home' }
   session.drawer = false
   return true
+})
+
+// 服务端升级后，旧页面引用的脚本文件已不存在，点菜单会没有反应：整页打开目标地址，拿到新版本。
+router.onError((e, to) => {
+  if (!/dynamically imported module|importing a module|preload|module script/i.test(String(e?.message))) return
+  const last = Number(sessionStorage.getItem('mobot.chunk-reload') ?? 0)
+  if (Date.now() - last < 10_000) return
+  sessionStorage.setItem('mobot.chunk-reload', String(Date.now()))
+  location.assign(to.fullPath)
 })

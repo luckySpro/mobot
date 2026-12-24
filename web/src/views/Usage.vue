@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { get, post, HttpError } from '../api'
 import { fmtTime, toast } from '../session'
-import { fmtTokens, store } from '../store'
+import { fmtTokens, store, sysText } from '../store'
 import type { UsageSummary } from '../api/types/UsageSummary'
 import type { LedgerEntry } from '../api/types/LedgerEntry'
 
@@ -42,7 +42,7 @@ const ratio = computed(() => {
 const kindText: Record<string, string> = { grant: tr('赠送'), usage: tr('使用'), topup: tr('充值'), redeem: tr('兑换'), adjust: tr('调整') }
 function title(e: LedgerEntry) {
   if (e.kind === 'usage') return e.model ?? tr('模型调用')
-  return e.note || kindText[e.kind]
+  return e.note ? sysText(e.note) : kindText[e.kind]
 }
 function sub(e: LedgerEntry) {
   const parts = [kindText[e.kind], fmtTime(e.created_at)]
@@ -116,6 +116,7 @@ onMounted(() => load().catch((e) => toast(e instanceof HttpError ? e.message : t
 .stats b { font-size:17px; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
 .stats span { font-size:12px; color:var(--text-3); }
 .redeem { padding:14px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; }
+.redeem .field::placeholder { letter-spacing:0; }
 .redeem .field { font-family:ui-monospace,Menlo,monospace; letter-spacing:1px; text-transform:uppercase; }
 .redeem .err, .redeem .tip { grid-column:1 / -1; font-size:12px; }
 .delta { font-variant-numeric:tabular-nums; font-weight:600; flex:none; color:var(--text-2); }

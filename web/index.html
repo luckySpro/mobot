@@ -2,12 +2,13 @@
 <html lang="zh-Hans" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#141414">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>mobot</title>
 <script>
   // 先应用主题，避免闪白。
-  try { const t = localStorage.getItem('mobot.theme'); if (t) document.documentElement.dataset.theme = t } catch {}
+  try { const t = localStorage.getItem('mobot.theme'); if (t) document.documentElement.dataset.theme = t; if (t === 'light') document.querySelector('meta[name=theme-color]').content = '#F8F4ED' } catch {}
 </script>
 </head>
 <body>

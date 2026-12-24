@@ -71,7 +71,7 @@ const max = (rows: UsageRow[]) => Math.max(1, ...rows.map((r) => r.tokens))
 .tile small { font-size:11px; color:var(--text-3); }
 .bar-row { padding:12px 14px; border-top:1px solid var(--line); }
 .bar-row:first-child { border-top:0; }
-.top2 { display:flex; justify-content:space-between; gap:12px; font-size:13px; }
+.top2 { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; font-size:13px; }
 .name { min-width:0; overflow-wrap:anywhere; }
 .num { color:var(--text-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .track { height:6px; border-radius:3px; background:var(--raise); margin-top:6px; overflow:hidden; }

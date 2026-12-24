@@ -35,7 +35,13 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   }
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  const data = text ? JSON.parse(text) : undefined
+  let data: any
+  try {
+    data = text ? JSON.parse(text) : undefined
+  } catch {
+    // 反向代理的错误页等非 JSON 内容。
+    throw new HttpError(res.status, { code: 'http', message: tr('请求失败（{0}）', res.status) })
+  }
   if (!res.ok) {
     if (res.status === 401 && path !== '/auth/login') onUnauthorized()
     throw new HttpError(res.status, data ?? { code: 'http', message: tr('请求失败（{0}）', res.status) })

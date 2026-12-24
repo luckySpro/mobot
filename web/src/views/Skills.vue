@@ -7,6 +7,7 @@ import { toast } from '../session'
 import { t, tr } from '../i18n'
 import type { Skill } from '../api/types/Skill'
 import type { SkillTrialResult } from '../api/types/SkillTrialResult'
+import { useConfirm } from '../confirm'
 import { renderMarkdown } from '../md'
 
 const list = ref<Skill[] | null>(null)
@@ -18,7 +19,7 @@ const busy = ref(false)
 const err = ref('')
 const editing = ref<number | null>(null)
 const ed = reactive({ name: '', description: '', body: '' })
-const confirmDel = ref<number | null>(null)
+const { armed: confirmDel, confirmed } = useConfirm()
 const trialFor = ref<number | null>(null)
 const trialInput = ref('')
 const trialBusy = ref(false)
@@ -83,14 +84,14 @@ async function saveEdit(id: number) {
   }
 }
 async function remove(id: number) {
-  if (confirmDel.value !== id) {
-    confirmDel.value = id
-    setTimeout(() => (confirmDel.value = null), 3000)
-    return
+  if (!confirmed(id)) return
+  try {
+    await del(`/skills/${id}`)
+    await load()
+    toast(tr('已删除'))
+  } catch (e) {
+    toast(errText(e))
   }
-  await del(`/skills/${id}`)
-  await load()
-  toast(tr('已删除'))
 }
 function openTrial(s: Skill) {
   trialFor.value = trialFor.value === s.id ? null : s.id
@@ -140,16 +141,16 @@ async function runTrial(id: number) {
               <div class="k">/{{ s.name }} <span class="tag">{{ classText[s.class] }}</span></div>
               <div class="d">{{ s.description || tr('没有简介') }} · {{ s.source === 'git' ? 'GitHub' : s.source === 'zip' ? 'zip' : tr('粘贴') }} · {{ relTime(s.updated_at) }}</div>
             </div>
-            <button class="round sm" :class="{ on: trialFor === s.id }" :aria-label="tr('试运行')" @click="openTrial(s)"><Icon name="play" :size="18" /></button>
+            <div class="ib"><button class="round sm" :class="{ on: trialFor === s.id }" :aria-label="tr('试运行')" @click="openTrial(s)"><Icon name="play" :size="18" /></button>
             <button class="round sm" :aria-label="tr('编辑')" @click="edit(s)"><Icon name="edit" :size="18" /></button>
-            <button class="round sm" :class="{ warn: confirmDel === s.id }" :aria-label="confirmDel === s.id ? tr('再点一次确认删除') : t('delete')" @click="remove(s.id)"><Icon name="trash" :size="18" /></button>
+            <button class="round sm" :class="{ warn: confirmDel === s.id }" :aria-label="confirmDel === s.id ? tr('再点一次确认删除') : t('delete')" @click="remove(s.id)"><Icon name="trash" :size="18" /></button></div>
           </div>
           <div v-for="w in s.warnings" :key="w" class="warnbox wb">{{ w }}</div>
           <div v-if="trialFor === s.id" class="form trial">
             <label>{{ tr('试运行输入') }}<textarea v-model="trialInput" class="field plain" rows="2" :placeholder="tr('给技能一段示例输入，比如：今天的科技新闻')" /></label>
             <div class="acts"><span class="hintline">{{ tr('按实际用量扣额度，结果不保存。') }}</span><button class="btn pri" :disabled="trialBusy" @click="runTrial(s.id)">{{ trialBusy ? tr('运行中…') : tr('试运行') }}</button></div>
             <div v-if="trialRes" class="out">
-              <div class="meta">{{ trialRes.model }} {{ tr('· 输入') }} {{ trialRes.input_tokens }} {{ tr('/ 输出') }} {{ trialRes.output_tokens }} {{ tr('token · 扣') }} {{ trialRes.charged }}<template v-if="trialRes.script_runs"> {{ tr('· 脚本运行') }} {{ trialRes.script_runs }} {{ tr('次') }}</template></div>
+              <div class="meta">{{ trialRes.model }} {{ tr('· 输入') }} {{ trialRes.input_tokens }} {{ tr('/ 输出') }} {{ trialRes.output_tokens }} {{ tr('token · 扣') }} {{ trialRes.charged }}<template v-if="trialRes.script_runs">{{ ' ' }}{{ tr('· 脚本运行') }} {{ trialRes.script_runs }} {{ tr('次') }}</template></div>
               <div class="md" v-html="renderMarkdown(trialRes.text)" />
             </div>
           </div>
@@ -168,7 +169,7 @@ async function runTrial(id: number) {
 
 <style scoped>
 .round.sm { color:var(--text-2); }
-.round.sm.warn { background:var(--danger-bg); color:var(--danger); }
+.round.sm.warn { color:var(--danger); }
 .sk { border-top:1px solid var(--line); }
 .sk:first-child { border-top:0; }
 .sk .item { border-top:0; }
@@ -183,7 +184,7 @@ async function runTrial(id: number) {
 .trial .md :deep(p) { margin:0 0 6px; }
 .trial .meta { font-size:12px; color:var(--text-3); margin-bottom:6px; }
 .trial .acts { align-items:center; gap:10px; }
-.trial .acts .hintline { flex:1; margin:0; }
+.trial .acts .hintline { flex:1 1 160px; margin:0; }
 textarea.field.plain { font-family:inherit; font-size:14px; }
 textarea.field { font-family:ui-monospace,Menlo,monospace; font-size:13px; }
 </style>

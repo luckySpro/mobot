@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { get, post } from '../api'
-import { errText, relTime, statusText, triggerText } from '../store'
+import { errText, fmtTokens, relTime, statusText, triggerText } from '../store'
 import { toast } from '../session'
 import { renderMarkdown } from '../md'
 import { diffLines } from '../diff'
@@ -30,13 +30,14 @@ async function load() {
   const q = filter.value ? `?task_id=${filter.value}&limit=200` : '?limit=200'
   runs.value = await get<Run[]>(`/runs${q}`)
 }
-watch(filter, () => load().catch(() => toast(tr('加载失败'))))
+const reload = () => load().catch(() => toast(tr('加载失败')))
+watch(filter, reload)
 onMounted(async () => {
   tasks.value = await get<Task[]>('/tasks').catch(() => [])
   models.value = await get<ModelOption[]>('/models').catch(() => [])
   await load().catch(() => toast(tr('加载失败')))
 })
-const shown = computed(() => runs.value?.filter((r) => r.status !== 'running' || true) ?? [])
+const shown = computed(() => runs.value ?? [])
 
 function toggle(id: number) {
   const s = new Set(open.value)
@@ -57,8 +58,8 @@ async function rerun(r: Run) {
     await post(`/tasks/${r.task_id}/run`, { model_id: rerunModel.value ? Number(rerunModel.value) : null })
     rerunFor.value = null
     toast(tr('已开始重跑，完成后出现在列表顶部'))
-    setTimeout(() => load(), 2000)
-    setTimeout(() => load(), 8000)
+    setTimeout(reload, 2000)
+    setTimeout(reload, 8000)
   } catch (e) {
     toast(errText(e, tr('重跑失败')))
   }
@@ -122,7 +123,7 @@ const diffStat = computed(() => {
           <option value="">{{ tr('全部任务') }}</option>
           <option v-for="x in tasks" :key="x.id" :value="String(x.id)">{{ x.title }}</option>
         </select>
-        <button class="round" :aria-label="tr('刷新')" @click="load"><Icon name="refresh" :size="20" /></button>
+        <button class="round" :aria-label="tr('刷新')" @click="reload"><Icon name="refresh" :size="20" /></button>
       </div>
       <p v-if="pick.length === 1" class="tip">{{ tr('再选一个同任务的版本，就能并排对比。') }}</p>
       <section v-if="pair" class="cmp">
@@ -140,15 +141,15 @@ const diffStat = computed(() => {
           <div class="l">
             <div class="k">{{ r.task_title }} <span class="v">#{{ r.id }}</span></div>
             <div class="d">{{ triggerText[r.trigger] ?? r.trigger }} · {{ relTime(r.started_at) }} · {{ r.model ?? '—' }}
-              <template v-if="r.cost != null"> · {{ r.cost }} token</template>
-              <template v-if="r.fetches"> {{ tr('· 联网') }} {{ r.fetches }} {{ tr('次') }}</template>
+              <template v-if="r.cost != null"> · {{ fmtTokens(r.cost) }} token</template>
+              <template v-if="r.fetches">{{ ' ' }}{{ tr('· 联网') }} {{ r.fetches }} {{ tr('次') }}</template>
             </div>
           </div>
           <span v-if="r.current" class="cur">{{ tr('当前') }}</span>
           <span v-if="r.pay_mode" class="pay">{{ payLabel(r.pay_mode) }}<template v-if="r.recipients > 1"> · {{ r.recipients }} {{ tr('人') }}</template></span>
           <span class="status" :class="r.status">{{ statusText[r.status] ?? r.status }}</span>
         </header>
-        <p v-if="r.parent_id" class="from"><Icon name="edit" :size="14" />{{ tr('改自 #') }}{{ r.parent_id }}：{{ r.instruction }}</p>
+        <p v-if="r.parent_id" class="from"><Icon name="edit" :size="14" />{{ tr('改自 #{0}：{1}', r.parent_id, r.instruction ?? '') }}</p>
         <p v-if="r.error" class="err">{{ r.error }}</p>
         <div v-if="r.content" class="md body" :class="{ clip: !open.has(r.id) }" v-html="renderMarkdown(r.content)" />
         <footer v-if="r.content || r.status !== 'running'">
@@ -165,7 +166,7 @@ const diffStat = computed(() => {
           <div class="row rr">
             <select v-model="reviseModel" class="field" :aria-label="tr('模型')">
               <option value="">{{ tr('默认模型') }}</option>
-              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }} · ×{{ m.multiplier }}</option>
             </select>
             <button class="btn pri" :disabled="busy" @click="revise(r)">{{ busy ? tr('修改中…') : tr('生成新版本') }}</button>
           </div>
@@ -174,7 +175,7 @@ const diffStat = computed(() => {
         <div v-if="rerunFor === r.id" class="row rr">
           <select v-model="rerunModel" class="field" :aria-label="tr('模型')">
             <option value="">{{ tr('默认模型') }}</option>
-            <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }}（×{{ m.multiplier }}）</option>
+            <option v-for="m in models" :key="m.id" :value="m.id">{{ m.label }} · ×{{ m.multiplier }}</option>
           </select>
           <button class="btn pri" @click="rerun(r)">{{ tr('重跑') }}</button>
         </div>

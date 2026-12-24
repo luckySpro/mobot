@@ -4,6 +4,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '../components/Icon.vue'
 import { del, get, post, put, HttpError } from '../api'
 import { session, toast } from '../session'
+import { useConfirm } from '../confirm'
+
+const { armed, confirmed } = useConfirm()
 import type { OwnKey } from '../api/types/OwnKey'
 import type { Provider } from '../api/types/Provider'
 import type { ProviderKind } from '../api/types/ProviderKind'
@@ -61,7 +64,12 @@ async function probeOwn() {
   }
 }
 async function removeOwn() {
-  await del('/me/key')
+  if (!confirmed('own')) return
+  try {
+    await del('/me/key')
+  } catch (e) {
+    return toast(msg(e))
+  }
   own.value = null
   ownForm.api_key = ''
   toast(tr('已删除，之后的对话改用平台额度'))
@@ -100,9 +108,14 @@ async function saveProvider() {
   }
 }
 async function removeProvider(p: Provider) {
-  await del(`/admin/providers/${p.id}`)
-  toast(tr('已删除 {0}', p.name))
-  await loadProviders()
+  if (!confirmed(`p${p.id}`)) return
+  try {
+    await del(`/admin/providers/${p.id}`)
+    toast(tr('已删除 {0}', p.name))
+    await loadProviders()
+  } catch (e) {
+    toast(msg(e))
+  }
 }
 function editModel(p: Provider, m?: ModelEntry) {
   mErr.value = ''
@@ -124,8 +137,13 @@ async function saveModel() {
   }
 }
 async function removeModel(m: ModelEntry) {
-  await del(`/admin/models/${m.id}`)
-  await loadProviders()
+  if (!confirmed(`m${m.id}`)) return
+  try {
+    await del(`/admin/models/${m.id}`)
+    await loadProviders()
+  } catch (e) {
+    toast(msg(e))
+  }
 }
 async function probeModel(m: ModelEntry) {
   probes[m.id] = tr('正在测试…')
@@ -168,7 +186,7 @@ onMounted(() => {
           <button class="btn sec" @click="probeOwn">{{ tr('测试连接') }}</button>
           <button class="btn sec" @click="ownOpen = true">{{ tr('修改') }}</button>
           <span class="sp" />
-          <button class="btn danger" @click="removeOwn">{{ tr('删除') }}</button>
+          <button class="btn danger" @click="removeOwn">{{ armed === 'own' ? tr('确认删除') : tr('删除') }}</button>
         </div>
         <div v-if="!own && !ownOpen" class="item">
           <div class="l"><div class="k">{{ tr('还没有填写') }}</div><div class="d">{{ tr('填写后，对话会走你自己的 Key，只记录用量，默认不扣平台额度。') }}</div></div>
@@ -214,8 +232,8 @@ onMounted(() => {
                 <div class="d">{{ m.model }} {{ tr('· 倍率 ×') }}{{ m.multiplier }}</div>
                 <div v-if="probes[m.id]" class="d probe">{{ probes[m.id] }}</div>
               </div>
-              <button class="btn sec" @click="probeModel(m)">{{ tr('测试') }}</button>
-              <button class="btn sec" @click="editModel(p, m)">{{ tr('编辑') }}</button>
+              <div class="ib"><button class="btn sec" @click="probeModel(m)">{{ tr('测试') }}</button>
+              <button class="btn sec" @click="editModel(p, m)">{{ tr('编辑') }}</button></div>
             </div>
             <form v-if="mOpen === m.id" class="pad form sub" @submit.prevent="saveModel">
               <div class="grid2">
@@ -226,7 +244,7 @@ onMounted(() => {
               <label class="chk"><input v-model="mForm.enabled" type="checkbox"> {{ tr('启用') }}</label>
               <label class="chk"><input v-model="mForm.is_default" type="checkbox"> {{ tr('设为默认模型') }}</label>
               <p v-if="mErr" class="err">{{ mErr }}</p>
-              <div class="acts"><button type="button" class="btn danger" @click="removeModel(m)">{{ tr('删除') }}</button><span class="sp" /><button type="button" class="btn sec" @click="mOpen = null">{{ tr('取消') }}</button><button class="btn pri">{{ tr('保存') }}</button></div>
+              <div class="acts"><button type="button" class="btn danger" @click="removeModel(m)">{{ armed === `m${m.id}` ? tr('确认删除') : tr('删除') }}</button><span class="sp" /><button type="button" class="btn sec" @click="mOpen = null">{{ tr('取消') }}</button><button class="btn pri">{{ tr('保存') }}</button></div>
             </form>
           </template>
           <form v-if="mOpen === -p.id" class="pad form sub" @submit.prevent="saveModel">
@@ -242,7 +260,7 @@ onMounted(() => {
           <div class="acts pad foot">
             <button class="link" @click="editModel(p)">{{ tr('＋ 添加模型') }}</button>
             <span class="sp" />
-            <button v-if="!p.models.length" class="link danger" @click="removeProvider(p)">{{ tr('删除厂商') }}</button>
+            <button v-if="!p.models.length" class="link danger" @click="removeProvider(p)">{{ armed === `p${p.id}` ? tr('确认删除') : tr('删除厂商') }}</button>
           </div>
         </div>
         <p class="muted tip">{{ tr('扣减倍率：一次调用扣减 =（输入 + 输出 token）× 倍率。贵的模型可以设大于 1。') }}</p>
@@ -258,7 +276,7 @@ onMounted(() => {
 label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-3); }
 .field { color:var(--text); }
 .chk { flex-direction:row; align-items:center; gap:8px; color:var(--text-2); font-size:14px; }
-.chk input { width:18px; height:18px; accent-color:var(--accent); }
+.chk input { flex:none; width:18px; height:18px; accent-color:var(--accent); }
 .acts { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .acts .sp { flex:1; }
 .acts.pad { padding-top:0; }
