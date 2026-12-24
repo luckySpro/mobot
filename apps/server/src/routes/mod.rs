@@ -55,6 +55,15 @@ pub fn app(state: AppState) -> Router {
             put(chat::update_assistant).delete(chat::delete_assistant),
         )
         .route("/assistants/{id}/open", post(chat::open_assistant))
+        .route(
+            "/assistants/{id}/memories",
+            get(chat::memories).post(chat::add_memory),
+        )
+        .route(
+            "/memories/{id}",
+            put(chat::update_memory).delete(chat::delete_memory),
+        )
+        .route("/me/digest", post(work::enable_digest))
         .route("/search", get(chat::search))
         .route("/conversations", get(chat::list).post(chat::create))
         .route("/conversations/{id}", get(chat::get).delete(chat::delete))

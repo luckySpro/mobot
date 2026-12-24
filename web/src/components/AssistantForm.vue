@@ -87,7 +87,7 @@ async function remove() {
         </template>
         <template v-else-if="cur && !cur.is_primary">
           <button type="button" class="btn danger go" @click="remove">{{ armed === cur.id ? tr('再点一次确认删除') : tr('删除助手') }}</button>
-          <p class="hintline">{{ tr('删除后，它的话题和定时任务会转给默认助手，任务照常运行。') }}</p>
+          <p class="hintline">{{ tr('删除后，它的话题和定时任务会转给默认助手，任务照常运行；它记住的事会一起删除。') }}</p>
         </template>
       </div>
     </form>

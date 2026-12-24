@@ -10,6 +10,8 @@ export const store = reactive({
   assistants: [] as Assistant[],
   convs: [] as Conversation[],
   convsLoaded: false,
+  /** 确认了卡片（建任务、记住一件事）后加一，让旁边的助手资料跟着刷新。 */
+  infoTick: 0,
   usage: null as UsageSummary | null,
 })
 

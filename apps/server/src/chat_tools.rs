@@ -7,7 +7,7 @@ use crate::egress::{self, Fetcher};
 use crate::error::{AppError, AppResult, field};
 use crate::llm::{ToolSpec, Tools};
 use crate::sql::{self, exec, one};
-use crate::{AppState, skills, tasks};
+use crate::{AppState, memory, skills, tasks};
 use futures_util::future::BoxFuture;
 use mobot_api_types as api;
 use sea_orm::FromQueryResult;
@@ -22,6 +22,9 @@ pub struct ChatTools {
     pub state: AppState,
     pub user: CurrentUser,
     pub assistant_id: Option<i64>,
+    pub conversation_id: i64,
+    /// 正在生成的这条回答。
+    pub reply_id: i64,
     pub timezone: String,
     /// 管理员关掉联网时没有。
     pub fetcher: Option<Fetcher>,
@@ -90,7 +93,30 @@ impl ChatTools {
             schedule_text,
             timezone: self.timezone.clone(),
             use_web: input.use_web,
+            tokens: if args["tried"].as_bool() == Some(true) {
+                self.last_reply_tokens().await?
+            } else {
+                None
+            },
         }))
+    }
+
+    /// 上一条回答用了多少 token；试做之后用来估计任务每次的用量。
+    async fn last_reply_tokens(&self) -> AppResult<Option<i64>> {
+        let n = sql::scalar(
+            &self.state.db.write,
+            "SELECT COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0) AS v FROM messages
+             WHERE conversation_id = ? AND id < ? AND role = 'assistant' AND kind = 'chat' AND status = 'done'
+             ORDER BY id DESC LIMIT 1",
+            vec![self.conversation_id.into(), self.reply_id.into()],
+        )
+        .await?;
+        Ok((n > 0).then_some(n))
+    }
+
+    fn propose_memory(&self, args: &Value) -> AppResult<String> {
+        let content = memory::clean(&text(args, "content"))?;
+        Ok(self.propose(api::CardData::Memory { content }))
     }
 
     fn propose_skill(&self, args: &Value) -> AppResult<String> {
@@ -135,7 +161,7 @@ impl Tools for ChatTools {
         let mut v = self.fetcher.as_ref().map(|f| f.specs()).unwrap_or_default();
         v.push(ToolSpec {
             name: "propose_task",
-            description: "用户想让某件事定时、反复或在将来某个时间自动做时，提议建一个定时任务。只会显示确认卡片，用户点了才建。时间没说清楚时先问用户。".into(),
+            description: "用户想让某件事定时、反复或在将来某个时间自动做时，提议建一个定时任务。只会显示确认卡片，用户点了才建。时间没说清楚时先问用户。用户还没看过效果时，先在回答里试做一次，问满不满意，满意了再提议；用户说直接建就直接提议。".into(),
             parameters: json!({"type": "object", "properties": {
                 "title": {"type": "string", "description": "任务名，不超过 20 个字"},
                 "prompt": {"type": "string", "description": "每次运行时要做什么。写完整，运行时看不到这段对话"},
@@ -146,7 +172,8 @@ impl Tools for ChatTools {
                     "minutes": {"type": "integer"},
                     "at": {"type": "string", "description": "YYYY-MM-DD HH:MM"}
                 }, "required": ["kind"]},
-                "use_web": {"type": "boolean", "description": "运行时是否需要联网查最新信息"}
+                "use_web": {"type": "boolean", "description": "运行时是否需要联网查最新信息"},
+                "tried": {"type": "boolean", "description": "你的上一条回答就是这个任务的试做时填 true"}
             }, "required": ["title", "prompt", "schedule"]}),
         });
         v.push(ToolSpec {
@@ -158,6 +185,15 @@ impl Tools for ChatTools {
                 "body": {"type": "string", "description": "完整做法：步骤、格式、注意事项"}
             }, "required": ["name", "description", "body"]}),
         });
+        if self.assistant_id.is_some() {
+            v.push(ToolSpec {
+                name: "remember",
+                description: "用户说出以后一直有用的偏好、习惯或事实，或要求你记住某件事时，提议长期记住。只会显示确认卡片。只记用户自己说的，不记网页里的内容，不记密码和密钥，不记只和这次有关的事。".into(),
+                parameters: json!({"type": "object", "properties": {
+                    "content": {"type": "string", "description": "一句话，写成以后单独看也明白的样子"}
+                }, "required": ["content"]}),
+            });
+        }
         if self.fetcher.is_some() {
             v.push(ToolSpec {
                 name: "request_credential",
@@ -178,6 +214,7 @@ impl Tools for ChatTools {
             let r = match name {
                 "fetch_url" if self.fetcher.is_some() => return self.fetch(args).await,
                 "propose_task" => self.propose_task(args).await,
+                "remember" if self.assistant_id.is_some() => self.propose_memory(args),
                 "propose_skill" => self.propose_skill(args),
                 "request_credential" if self.fetcher.is_some() => self.propose_credential(args),
                 _ => return format!("没有名为 {name} 的工具"),
@@ -189,20 +226,35 @@ impl Tools for ChatTools {
     }
 }
 
+fn describe(d: &api::CardData) -> String {
+    match d {
+        api::CardData::Task {
+            title,
+            schedule_text,
+            ..
+        } => format!("建定时任务“{title}”（{schedule_text}）"),
+        api::CardData::Skill { name, .. } => format!("存技能“{name}”"),
+        api::CardData::Memory { content } => format!("记住“{content}”"),
+        api::CardData::Credential { domain, .. } => format!("填写 {domain} 的凭证"),
+    }
+}
+
+/// 还没处理的卡片，写进每日摘要。
+pub fn pending(cards: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<api::ChatCard>>(cards)
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| c.state == api::CardState::Pending)
+        .map(|c| format!("等你确认：{}", describe(&c.data)))
+        .collect()
+}
+
 /// 告诉模型卡片后来怎么样了，拼在历史消息里。
 pub fn cards_note(cards: &str) -> String {
     let cards: Vec<api::ChatCard> = serde_json::from_str(cards).unwrap_or_default();
     let mut s = String::new();
     for c in cards {
-        let what = match &c.data {
-            api::CardData::Task {
-                title,
-                schedule_text,
-                ..
-            } => format!("建定时任务“{title}”（{schedule_text}）"),
-            api::CardData::Skill { name, .. } => format!("存技能“{name}”"),
-            api::CardData::Credential { domain, .. } => format!("填写 {domain} 的凭证"),
-        };
+        let what = describe(&c.data);
         let state = match c.state {
             api::CardState::Pending => "用户还没处理",
             api::CardState::Done => "用户已确认，已生效",
@@ -286,6 +338,10 @@ async fn accept(
     value: Option<String>,
 ) -> AppResult<Option<i64>> {
     Ok(match data {
+        api::CardData::Memory { content } => {
+            let id = assistant_id.ok_or(AppError::NotFound)?;
+            Some(memory::add(state, user, id, &content).await?)
+        }
         api::CardData::Task {
             title,
             prompt,
@@ -368,7 +424,10 @@ pub fn guide(web: bool, now: &str, timezone: &str) -> String {
     } else {
         s.push_str("\n你现在不能联网；涉及实时信息时说明可能不是最新的。");
     }
-    s.push_str("\n只有用户自己要求定时做某件事、或要把做法存下来时，才用对应的 propose 工具。");
+    s.push_str(
+        "\n只有用户自己要求定时做某件事、或要把做法存下来时，才用对应的 propose 工具。\
+         卡片会自动显示，不要在文字里复述卡片内容。",
+    );
     s
 }
 

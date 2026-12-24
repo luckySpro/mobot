@@ -2,13 +2,13 @@
 import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
 import { post } from '../api'
-import { errText, schedText } from '../store'
+import { errText, fmtTokens, schedText, store } from '../store'
 import { toast } from '../session'
 import { tr } from '../i18n'
 import type { ChatCard } from '../api/types/ChatCard'
 import type { Message } from '../api/types/Message'
 
-/** 助手提议的一件事：建定时任务、存技能、填凭证。用户点确认才生效。 */
+/** 助手提议的一件事：建定时任务、存技能、记住偏好、填凭证。用户点确认才生效。 */
 const p = defineProps<{ card: ChatCard; messageId: number; index: number }>()
 const emit = defineEmits<{ change: [Message] }>()
 const d = computed(() => p.card.data)
@@ -16,10 +16,10 @@ const value = ref('')
 const acting = ref(false)
 const open = ref(false)
 
-const head = computed(() => ({ task: tr('建一个定时任务？'), skill: tr('存成技能？'), credential: tr('需要一个凭证') })[d.value.kind])
-const yes = computed(() => ({ task: tr('建好并启用'), skill: tr('存下来'), credential: tr('加密保存') })[d.value.kind])
-const done = computed(() => ({ task: tr('已建好并启用'), skill: tr('已存成技能'), credential: tr('凭证已保存') })[d.value.kind])
-const icon = computed(() => ({ task: 'clock', skill: 'spark', credential: 'key' })[d.value.kind])
+const head = computed(() => ({ task: tr('建一个定时任务？'), skill: tr('存成技能？'), memory: tr('要记住这件事吗？'), credential: tr('需要一个凭证') })[d.value.kind])
+const yes = computed(() => ({ task: tr('建好并启用'), skill: tr('存下来'), memory: tr('记住'), credential: tr('加密保存') })[d.value.kind])
+const done = computed(() => ({ task: tr('已建好并启用'), skill: tr('已存成技能'), memory: tr('已记住'), credential: tr('凭证已保存') })[d.value.kind])
+const icon = computed(() => ({ task: 'clock', skill: 'spark', memory: 'bookmark', credential: 'key' })[d.value.kind])
 const to = computed(() => {
   if (d.value.kind === 'task') return { name: 'task', params: { id: p.card.result_id ?? '' } }
   return { name: d.value.kind === 'skill' ? 'skills' : 'credentials' }
@@ -31,6 +31,7 @@ async function act(accept: boolean) {
   try {
     emit('change', await post<Message>(`/messages/${p.messageId}/cards/${p.index}`, { accept, value: value.value || null }))
     value.value = ''
+    if (accept) store.infoTick++
   } catch (e) {
     toast(errText(e))
   } finally {
@@ -42,8 +43,8 @@ async function act(accept: boolean) {
 <template>
   <div v-if="card.state !== 'pending'" class="end">
     <Icon :name="card.state === 'done' ? icon : 'close'" :size="16" />
-    <span class="g">{{ card.state === 'done' ? done : tr('没有采用') }} · {{ d.kind === 'task' ? d.title : d.name }}</span>
-    <RouterLink v-if="card.state === 'done' && (d.kind !== 'task' || card.result_id)" :to="to">{{ tr('查看') }}</RouterLink>
+    <span class="g">{{ card.state === 'done' ? done : tr('没有采用') }} · {{ d.kind === 'task' ? d.title : d.kind === 'memory' ? d.content : d.name }}</span>
+    <RouterLink v-if="card.state === 'done' && d.kind !== 'memory' && (d.kind !== 'task' || card.result_id)" :to="to">{{ tr('查看') }}</RouterLink>
   </div>
   <form v-else class="prop" @submit.prevent="act(true)">
     <div class="h"><Icon :name="icon" :size="18" />{{ head }}</div>
@@ -51,6 +52,11 @@ async function act(accept: boolean) {
       <b>{{ d.title }}</b>
       <p>{{ schedText(d.schedule_text) }} · {{ d.timezone }}<template v-if="d.use_web"> · {{ tr('会联网') }}</template></p>
       <p class="body" :class="{ open }" @click="open = !open">{{ d.prompt }}</p>
+      <p>{{ tr('结果发到这个对话') }}<template v-if="d.tokens"> · {{ tr('按刚才试做的用量，每次约 {0} token', fmtTokens(d.tokens)) }}</template></p>
+    </template>
+    <template v-else-if="d.kind === 'memory'">
+      <b>{{ d.content }}</b>
+      <p>{{ tr('以后的对话和任务都会记得，可以在助手资料里修改或删除。') }}</p>
     </template>
     <template v-else-if="d.kind === 'skill'">
       <b>/{{ d.name }}</b>

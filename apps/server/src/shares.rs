@@ -143,6 +143,15 @@ pub async fn publish(
     if owner == 0 {
         return Err(field("task_id", "只能分享自己的定时任务"));
     }
+    let digest = scalar(
+        &state.db.read,
+        "SELECT COUNT(*) AS v FROM tasks WHERE id = ? AND kind = 'digest'",
+        vec![i.task_id.into()],
+    )
+    .await?;
+    if digest > 0 {
+        return Err(field("task_id", "每日摘要包含你的私人内容，不能分享"));
+    }
     let now = sql::now();
     let r = exec(
         &state.db.write,

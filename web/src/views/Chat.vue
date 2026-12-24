@@ -271,9 +271,10 @@ onMounted(load)
               <div class="col">
                 <div v-if="m.status === 'error'" class="card errc"><div class="ch">{{ tr('没有完成') }}</div><p>{{ m.content }}</p></div>
                 <template v-else>
-                  <div v-if="m.steps.length" class="steps">
+                  <component :is="m.steps.length > 2 ? 'details' : 'div'" v-if="m.steps.length" class="steps">
+                    <summary v-if="m.steps.length > 2"><Icon name="globe" :size="14" />{{ tr('看了 {0} 个网页', m.steps.filter((s) => s.ok).length) }}</summary>
                     <span v-for="(s, i) in m.steps" :key="i" :class="{ no: !s.ok }" :title="s.url"><Icon name="globe" :size="14" />{{ s.ok ? tr('看了 {0}', host(s)) : tr('打不开 {0}', host(s)) }}</span>
-                  </div>
+                  </component>
                   <div v-if="m.content" class="txt md" v-html="renderMarkdown(m.content)" />
                   <span v-if="m.status === 'streaming'" class="typing" role="status" :aria-label="tr('正在回复')"><i /><i /><i /></span>
                   <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" />
@@ -320,6 +321,10 @@ onMounted(load)
 .txt { overflow-wrap:anywhere; }
 .steps { display:flex; flex-wrap:wrap; gap:6px; }
 .steps span { display:inline-flex; align-items:center; gap:5px; max-width:100%; font-size:12px; color:var(--text-2); background:var(--raise); border-radius:10px; padding:4px 9px; overflow-wrap:anywhere; }
+details.steps { display:block; }
+.steps summary { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--text-2); background:var(--raise); border-radius:10px; padding:4px 9px; cursor:pointer; list-style:none; }
+.steps summary::-webkit-details-marker { display:none; }
+details.steps span { margin:6px 6px 0 0; }
 .steps .no { color:var(--text-3); }
 .meta { font-size:11px; color:var(--text-3); }
 .notice { align-self:center; max-width:90%; text-align:center; font-size:12px; color:var(--text-3); background:var(--raise); padding:6px 12px; border-radius:12px; overflow-wrap:anywhere; }

@@ -469,7 +469,12 @@ pub enum CardData {
         schedule_text: String,
         timezone: String,
         use_web: bool,
+        /// 刚在对话里试做过时，按那次用量估计每次要多少 token。
+        #[ts(type = "number | null")]
+        tokens: Option<i64>,
     },
+    /// 让助手长期记住的一件事。
+    Memory { content: String },
     Skill {
         name: String,
         description: String,
@@ -490,6 +495,31 @@ pub enum CardData {
 pub struct ChatStep {
     pub url: String,
     pub ok: bool,
+}
+
+/// 助手记住的一件事，每次对话和运行任务都会带上。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Memory {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub content: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryInput {
+    pub content: String,
+}
+
+/// 开启每日摘要。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DigestRequest {
+    /// 浏览器所在时区；不填用默认时区。
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -675,6 +705,8 @@ pub struct Task {
     pub assistant_id: Option<i64>,
     #[ts(type = "number")]
     pub conversation_id: i64,
+    /// normal 普通任务 / digest 每日摘要
+    pub kind: String,
     pub title: String,
     pub prompt: String,
     #[ts(type = "number | null")]

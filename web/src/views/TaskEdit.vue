@@ -15,6 +15,8 @@ import type { ModelOption } from '../api/types/ModelOption'
 const route = useRoute()
 const router = useRouter()
 const isNew = computed(() => route.params.id === 'new')
+/** 每日摘要：材料由系统收集，不联网，也不能分享。 */
+const digest = computed(() => task.value?.kind === 'digest')
 const task = ref<Task | null>(null)
 const skills = ref<Skill[]>([])
 const runs = ref<Run[]>([])
@@ -190,7 +192,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
         <label>{{ tr('交给哪个助手') }}
           <select v-model="f.assistant_id" class="field"><option v-for="a in store.assistants" :key="a.id" :value="a.id">{{ sysText(a.name) }}</option></select>
         </label>
-        <label>{{ tr('每次要做什么') }}<textarea v-model="f.prompt" class="field" rows="4" :placeholder="tr('写清楚要整理什么、发给谁看、格式要求')" /></label>
+        <label>{{ digest ? tr('对摘要的要求') : tr('每次要做什么') }}<textarea v-model="f.prompt" class="field" rows="4" :placeholder="tr('写清楚要整理什么、发给谁看、格式要求')" /></label>
         <label>{{ tr('使用技能') }}
           <select v-model="f.skill_id" class="field">
             <option value="">{{ tr('不使用') }}</option>
@@ -209,7 +211,7 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <label v-if="f.kind === 'once'" class="grow">{{ tr('日期时间') }}<input v-model="f.at" type="datetime-local" class="field"></label>
           <label class="grow">{{ tr('时区') }}<input v-model="f.timezone" class="field" placeholder="Asia/Taipei"></label>
         </div>
-        <label class="check"><input v-model="f.use_web" type="checkbox">{{ tr('允许联网查资料（按设置中心的白名单，内网地址一律禁止）') }}</label>
+        <label v-if="!digest" class="check"><input v-model="f.use_web" type="checkbox">{{ tr('允许联网查资料（按设置中心的白名单，内网地址一律禁止）') }}</label>
         <label>{{ tr('完成后推送到（可选）') }}
           <input v-model="f.notify_url" class="field" :placeholder="f.notify_hint ? tr('已设置 {0}，留空不变', f.notify_hint) : tr('飞书 / 企业微信 / 钉钉机器人地址')">
           <span v-if="f.notify_hint" class="hintline">{{ tr('已设置') }} {{ f.notify_hint }} · <a href="#" @click.prevent="clearNotify">{{ tr('移除') }}</a></span>
@@ -236,8 +238,8 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <p class="hintline">{{ tr('选择其他模型就是“换模型重跑”，每次结果都保存在结果库里，可以对比。') }}</p>
         </div>
 
-        <div class="gtitle">{{ tr('分享到发现') }}</div>
-        <div class="group form">
+        <div v-if="!digest" class="gtitle">{{ tr('分享到发现') }}</div>
+        <div v-if="!digest" class="group form">
           <template v-if="task.share_id">
             <p>{{ tr('这个任务已经分享。订阅的人会在每次运行后收到同一份结果，不重复消耗算力。') }}</p>
             <div class="acts"><RouterLink :to="{ name: 'discover' }" class="btn sec">{{ tr('去发现页查看') }}</RouterLink><button class="btn danger" @click="unshare">{{ tr('停止分享') }}</button></div>

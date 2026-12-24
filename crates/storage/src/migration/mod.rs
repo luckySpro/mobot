@@ -8,6 +8,7 @@ mod m0003_tasks;
 mod m0004_versions;
 mod m0005_assistants;
 mod m0006_chat_cards;
+mod m0007_memory;
 
 pub struct Migrator;
 
@@ -21,6 +22,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0004_versions::Migration),
             Box::new(m0005_assistants::Migration),
             Box::new(m0006_chat_cards::Migration),
+            Box::new(m0007_memory::Migration),
         ]
     }
 }

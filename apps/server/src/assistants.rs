@@ -248,8 +248,12 @@ pub async fn current_topic(state: &AppState, user_id: i64, assistant_id: i64) ->
     Ok(id)
 }
 
-/// 写进系统提示的身份说明。
-pub async fn persona(state: &AppState, assistant_id: Option<i64>) -> AppResult<String> {
+/// 写进系统提示的身份说明。记忆是私人的，结果会发给别人的共享运行不带。
+pub async fn persona(
+    state: &AppState,
+    assistant_id: Option<i64>,
+    with_memory: bool,
+) -> AppResult<String> {
     #[derive(FromQueryResult)]
     struct P {
         name: String,
@@ -266,14 +270,21 @@ pub async fn persona(state: &AppState, assistant_id: Option<i64>) -> AppResult<S
         }
         None => None,
     };
-    Ok(match p {
+    let mut s = match p {
         Some(p) if !p.duty.is_empty() => format!(
             "你是“{}”，用户在 mobot 里的助手。你的职责：\n{}\n",
             p.name, p.duty
         ),
         Some(p) => format!("你是{}，mobot 的通用助手。", p.name),
         None => "你是小墨，mobot 的通用助手。".into(),
-    })
+    };
+    if with_memory && let Some(id) = assistant_id {
+        let m = crate::memory::prompt(state, id).await?;
+        if !m.is_empty() {
+            s.push_str(&format!("\n{m}"));
+        }
+    }
+    Ok(s)
 }
 
 fn like(q: &str) -> String {

@@ -59,6 +59,7 @@ struct TaskRow {
     user_id: i64,
     conversation_id: i64,
     assistant_id: Option<i64>,
+    kind: String,
     title: String,
     prompt: String,
     skill_id: Option<i64>,
@@ -75,7 +76,7 @@ struct TaskRow {
     share_id: Option<i64>,
 }
 
-const TASK_SELECT: &str = "SELECT t.id, t.user_id, t.conversation_id, c.assistant_id, t.title, t.prompt, t.skill_id,
+const TASK_SELECT: &str = "SELECT t.id, t.user_id, t.conversation_id, c.assistant_id, t.kind, t.title, t.prompt, t.skill_id,
     k.name AS skill_name, k.body AS skill_body, t.schedule, t.timezone, t.enabled, t.use_web, t.notify_url,
     t.next_run_at, t.last_run_at, t.last_status, s.id AS share_id
     FROM tasks t JOIN conversations c ON c.id = t.conversation_id LEFT JOIN skills k ON k.id = t.skill_id LEFT JOIN shares s ON s.task_id = t.id";
@@ -102,6 +103,7 @@ fn dto(state: &AppState, r: TaskRow) -> api::Task {
         id: r.id,
         assistant_id: r.assistant_id,
         conversation_id: r.conversation_id,
+        kind: r.kind,
         title: r.title,
         prompt: r.prompt,
         skill_id: r.skill_id,
@@ -551,7 +553,13 @@ pub async fn execute(
     model_id: Option<i64>,
 ) -> AppResult<i64> {
     let _permit = state.run_slots.acquire().await.ok();
-    let t = row(state, task_id).await?;
+    let mut t = row(state, task_id).await?;
+    let digest = t.kind == "digest";
+    if digest {
+        // 用户写的是对摘要的要求，材料在运行时现取。
+        let m = crate::digest::material(state, t.user_id, &t.timezone).await?;
+        t.prompt = format!("{m}\n【摘要要求】\n{}", t.prompt);
+    }
     let started = sql::now();
 
     let share: Option<ShareRow> = one(
@@ -726,7 +734,7 @@ pub async fn execute(
     .await?;
 
     let max_fetches = settings::get_i64(state, "egress.max_fetches").await?;
-    let use_web = t.use_web && max_fetches > 0;
+    let use_web = t.use_web && !digest && max_fetches > 0;
     let mut fetcher = Fetcher::new(
         state,
         t.user_id,
@@ -767,7 +775,7 @@ pub async fn execute(
         }
         _ => None,
     };
-    let persona = assistants::persona(state, t.assistant_id).await?;
+    let persona = assistants::persona(state, t.assistant_id, share.is_none()).await?;
     let mut system = system_prompt(&persona, &t, use_web);
     if sandbox.is_some() {
         system.push_str("\n技能自带的脚本可以用 run_script 工具在沙箱里运行（没有网络）。");

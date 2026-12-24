@@ -272,7 +272,7 @@ pub async fn send(
     let c = owned(state, user, conv).await?;
     // “/技能名 问题”：用该技能的说明作为本次的系统提示。
     let skill = crate::skills::from_message(state, user.user.id, content).await?;
-    let mut system = assistants::persona(state, c.assistant_id).await?;
+    let mut system = assistants::persona(state, c.assistant_id, true).await?;
     system.push_str("用用户使用的语言回答，先给结论，再给必要的细节；不确定的事直说不确定。");
     let question = match &skill {
         Some((name, body, q)) => {
@@ -419,6 +419,8 @@ pub async fn send(
             state: state.clone(),
             user: user.clone(),
             assistant_id: c.assistant_id,
+            conversation_id: conv,
+            reply_id: asst_id,
             timezone,
             fetcher,
             cards: Mutex::default(),

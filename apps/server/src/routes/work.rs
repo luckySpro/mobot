@@ -285,3 +285,12 @@ pub async fn delete_policy(
 pub async fn sandbox_check(State(s): S, _a: AdminUser) -> AppResult<Json<api::SandboxCheck>> {
     Ok(Json(crate::sandbox::check(&s).await))
 }
+
+/// 开启小墨的每日摘要。
+pub async fn enable_digest(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(r): Json<api::DigestRequest>,
+) -> AppResult<Json<api::Task>> {
+    Ok(Json(crate::digest::enable(&s, &u, r.timezone).await?))
+}

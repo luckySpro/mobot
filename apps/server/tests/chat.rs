@@ -61,6 +61,8 @@ fn tool_for(text: &str) -> (&'static str, Value) {
             "request_credential",
             json!({"domain": "api.example.com", "reason": "接口要登录"}),
         )
+    } else if text.contains("记住") {
+        ("remember", json!({"content": "汇报先说\n结论"}))
     } else if text.contains("错误规则") {
         (
             "propose_task",
@@ -163,6 +165,22 @@ async fn slow(axum::Json(b): axum::Json<Value>) -> axum::response::Response {
         .into_response()
 }
 
+/// 把收到的系统提示和提问原样说回来，用来检查带了什么材料。
+async fn echo(axum::Json(b): axum::Json<Value>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let text = b["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if b["stream"] == true {
+        return sse_body(&[json!({"choices": [{"delta": {"content": text}}]})]).into_response();
+    }
+    axum::Json(json!({"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 9, "completion_tokens": 9}})).into_response()
+}
+
 async fn mock_server() -> String {
     let sse = |body: &'static str| {
         move || async move { ([(header::CONTENT_TYPE, "text/event-stream")], body) }
@@ -174,6 +192,7 @@ async fn mock_server() -> String {
         .route("/tools/v1/chat/completions", post(tools_openai))
         .route("/tools/v1/messages", post(tools_anthropic))
         .route("/slow/v1/chat/completions", post(slow))
+        .route("/echo/v1/chat/completions", post(echo))
         .route(
             "/bad/v1/chat/completions",
             post(|| async {
@@ -843,4 +862,177 @@ async fn stop_keeps_partial_answer_and_new_message_takes_over() {
     // 没有在生成时，停止什么也不做。
     let (s, _) = t.call("POST", &uri, Some(&alice), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn memory_is_confirmed_private_and_used() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "openai", "tools", "1").await;
+    let conv = t.conversation(&alice).await;
+    let (_, v) = t.call("GET", "/api/assistants", Some(&alice), None).await;
+    let aid = v[0]["id"].clone();
+    let list = format!("/api/assistants/{aid}/memories");
+
+    let (_, ev) = t.send(&alice, conv, "记住我的习惯").await;
+    let done = &ev.last().expect("done").1["message"];
+    assert_eq!(
+        done["cards"][0]["data"]["content"], "汇报先说 结论",
+        "换行要压平"
+    );
+    assert_eq!(
+        t.call("GET", &list, Some(&alice), None).await.1,
+        json!([]),
+        "确认前不记"
+    );
+    let uri = format!("/api/messages/{}/cards/0", done["id"]);
+    let (s, _) = t
+        .call("POST", &uri, Some(&alice), Some(json!({"accept": true})))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, v) = t
+        .call(
+            "POST",
+            &list,
+            Some(&alice),
+            Some(json!({"content": "住在台北"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v.as_array().expect("list").len(), 2);
+    let mid = v[1]["id"].clone();
+    // 别人看不到、改不了、删不掉。
+    assert_eq!(t.call("GET", &list, Some(&bob), None).await.1, json!([]));
+    let one = format!("/api/memories/{mid}");
+    for (m, b) in [("PUT", Some(json!({"content": "x"}))), ("DELETE", None)] {
+        assert_eq!(
+            t.call(m, &one, Some(&bob), b).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let (s, _) = t
+        .call("POST", &list, Some(&bob), Some(json!({"content": "x"})))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = t
+        .call(
+            "PUT",
+            &one,
+            Some(&alice),
+            Some(json!({"content": "住在高雄"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    t.provider(&admin, "openai", "echo", "1").await;
+    let (_, ev) = t.send(&alice, conv, "你好").await;
+    let text = ev.last().expect("done").1["message"]["content"].to_string();
+    assert!(
+        text.contains("汇报先说 结论") && text.contains("住在高雄"),
+        "{text}"
+    );
+    assert!(!text.contains("住在台北"));
+
+    // 任务也带记忆；一旦分享出去就不带。
+    let (_, task) = t
+        .call("POST", "/api/tasks", Some(&alice), Some(json!({"title": "早报", "prompt": "整理", "skill_id": null,
+            "schedule": {"kind": "daily", "time": "09:00"}, "timezone": null, "enabled": true, "use_web": false, "notify_url": null})))
+        .await;
+    let tid = task["id"].as_i64().expect("id");
+    let run = async || {
+        let id = mobot_server::tasks::execute(&t.state, tid, "manual", 0, None)
+            .await
+            .expect("run");
+        let (_, v) = t.call("GET", "/api/runs", Some(&alice), None).await;
+        v.as_array()
+            .expect("runs")
+            .iter()
+            .find(|r| r["id"] == id)
+            .expect("run")["content"]
+            .to_string()
+    };
+    assert!(run().await.contains("住在高雄"));
+    let (s, v) = t
+        .call(
+            "POST",
+            "/api/shares",
+            Some(&alice),
+            Some(json!({"task_id": tid, "title": "早报", "description": "", "category": "资讯"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert!(!run().await.contains("住在高雄"));
+}
+
+#[tokio::test]
+async fn digest_collects_progress_and_pending_cards() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "openai", "tools", "1").await;
+    let conv = t.conversation(&alice).await;
+    t.send(&alice, conv, "帮我定时整理新闻").await;
+    t.provider(&admin, "openai", "echo", "1").await;
+    let (_, task) = t
+        .call("POST", "/api/tasks", Some(&alice), Some(json!({"title": "查汇率", "prompt": "美元走势", "skill_id": null,
+            "schedule": {"kind": "daily", "time": "09:00"}, "timezone": null, "enabled": true, "use_web": false, "notify_url": null})))
+        .await;
+    let run = async |id: i64| {
+        mobot_server::tasks::execute(&t.state, id, "manual", 0, None)
+            .await
+            .expect("run")
+    };
+    run(task["id"].as_i64().expect("id")).await;
+
+    let body = json!({"timezone": "Asia/Taipei"});
+    let (s, d) = t
+        .call("POST", "/api/me/digest", Some(&alice), Some(body.clone()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(
+        (&d["kind"], &d["timezone"]),
+        (&json!("digest"), &json!("Asia/Taipei"))
+    );
+    let (_, again) = t
+        .call("POST", "/api/me/digest", Some(&alice), Some(body))
+        .await;
+    assert_eq!(again["id"], d["id"], "每人只有一个");
+    let did = d["id"].as_i64().expect("id");
+    let rid = run(did).await;
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    let text = runs
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|r| r["id"] == rid)
+        .expect("run")["content"]
+        .to_string();
+    assert!(
+        text.contains("小墨｜查汇率：") && text.contains("美元走势"),
+        "{text}"
+    );
+    assert!(text.contains("等你确认：建定时任务“每日早报”"), "{text}");
+    // 第二次摘要不把上一次摘要算进材料。
+    let rid = run(did).await;
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    let text = runs
+        .as_array()
+        .expect("runs")
+        .iter()
+        .find(|r| r["id"] == rid)
+        .expect("run")["content"]
+        .to_string();
+    assert!(!text.contains("小墨｜每日摘要"), "{text}");
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/shares",
+            Some(&alice),
+            Some(json!({"task_id": did, "title": "x", "description": "", "category": "资讯"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "摘要不能分享");
 }

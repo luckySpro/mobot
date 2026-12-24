@@ -1,6 +1,6 @@
 use crate::auth::CurrentUser;
 use crate::error::AppResult;
-use crate::{AppState, assistants, chat, chat_tools, providers, quota};
+use crate::{AppState, assistants, chat, chat_tools, memory, providers, quota};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -64,6 +64,43 @@ pub async fn open_assistant(
     let a = assistants::get(&s, &u, id).await?;
     let conv = assistants::current_topic(&s, u.user.id, a.id).await?;
     Ok(Json(chat::owned(&s, &u, conv).await?))
+}
+
+pub async fn memories(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Vec<api::Memory>>> {
+    Ok(Json(memory::list(&s, &u, id).await?))
+}
+
+pub async fn add_memory(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::MemoryInput>,
+) -> AppResult<(StatusCode, Json<Vec<api::Memory>>)> {
+    memory::add(&s, &u, id, &i.content).await?;
+    Ok((StatusCode::CREATED, Json(memory::list(&s, &u, id).await?)))
+}
+
+pub async fn update_memory(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::MemoryInput>,
+) -> AppResult<StatusCode> {
+    memory::update(&s, &u, id, &i.content).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_memory(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    memory::delete(&s, &u, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
