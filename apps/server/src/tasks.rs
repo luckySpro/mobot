@@ -244,6 +244,16 @@ pub async fn create(
     user: &CurrentUser,
     i: &api::TaskInput,
 ) -> AppResult<api::Task> {
+    create_kind(state, user, i, "normal").await
+}
+
+/// 种类和任务在同一个事务里写入，不会留下没标种类的半成品。
+pub async fn create_kind(
+    state: &AppState,
+    user: &CurrentUser,
+    i: &api::TaskInput,
+    kind: &str,
+) -> AppResult<api::Task> {
     let v = validate(state, user, i).await?;
     let aid = assistants::resolve(state, user.user.id, i.assistant_id).await?;
     let now = sql::now();
@@ -258,12 +268,13 @@ pub async fn create(
     .last_insert_id() as i64;
     let id = exec(
         &txn,
-        "INSERT INTO tasks (user_id, conversation_id, title, prompt, skill_id, schedule, timezone, enabled, use_web,
+        "INSERT INTO tasks (user_id, conversation_id, kind, title, prompt, skill_id, schedule, timezone, enabled, use_web,
                             notify_url, next_run_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         vec![
             user.user.id.into(),
             conv.into(),
+            kind.into(),
             v.title.into(),
             v.prompt.into(),
             v.skill_id.into(),

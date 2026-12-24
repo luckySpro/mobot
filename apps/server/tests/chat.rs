@@ -1021,6 +1021,22 @@ async fn digest_collects_progress_and_pending_cards() {
         "{text}"
     );
     assert!(text.contains("等你确认：建定时任务“每日早报”"), "{text}");
+    // 改过的结果只算新的那一版。
+    for (id, content, parent) in [(9001, "旧版内容", None), (9002, "新版内容", Some(9001_i64))]
+    {
+        sql::exec(
+            &t.state.db.write,
+            "INSERT INTO runs (id, task_id, trigger, status, attempt, recipients, content, parent_id, started_at) VALUES (?, ?, 'manual', 'done', 0, 1, ?, ?, ?)",
+            vec![id.into(), task["id"].as_i64().into(), content.into(), parent.into(), sql::now().into()],
+        )
+        .await
+        .expect("insert");
+    }
+    let uid = 2;
+    let m = mobot_server::digest::material(&t.state, uid, "UTC")
+        .await
+        .expect("material");
+    assert!(m.contains("新版内容") && !m.contains("旧版内容"), "{m}");
     // 第二次摘要不把上一次摘要算进材料。
     let rid = run(did).await;
     let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;

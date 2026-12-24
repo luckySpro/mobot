@@ -4,7 +4,7 @@
 
 use crate::auth::CurrentUser;
 use crate::error::AppResult;
-use crate::sql::{all, exec, scalar};
+use crate::sql::{all, scalar};
 use crate::{AppState, chat_tools, tasks};
 use mobot_api_types as api;
 use mobot_core::schedule;
@@ -59,20 +59,14 @@ pub async fn enable(
         use_web: false,
         notify_url: None,
     };
-    let t = tasks::create(state, user, &input).await?;
-    let marked = exec(
-        &state.db.write,
-        "UPDATE tasks SET kind = 'digest' WHERE id = ?",
-        vec![t.id.into()],
-    )
-    .await;
-    if marked.is_err() {
-        // 两台设备同时点开启，另一台先建好了：用它的。
-        tasks::delete(state, user, t.id).await?;
-        let id = find().await?;
-        return tasks::get(state, user, id).await;
+    match tasks::create_kind(state, user, &input, "digest").await {
+        Ok(t) => Ok(t),
+        Err(e) => match find().await? {
+            // 两台设备同时点开启，另一台先建好了：用它的。
+            id if id > 0 => tasks::get(state, user, id).await,
+            _ => Err(e),
+        },
     }
-    tasks::get(state, user, t.id).await
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -97,11 +91,18 @@ pub async fn material(state: &AppState, user_id: i64, timezone: &str) -> AppResu
     }
     let runs: Vec<RunLine> = all(
         &state.db.write,
-        "SELECT a.name AS assistant, t.title, r.status, r.content, r.error
-         FROM runs r JOIN tasks t ON t.id = r.task_id JOIN conversations c ON c.id = t.conversation_id
-         JOIN assistants a ON a.id = c.assistant_id
-         WHERE t.user_id = ? AND t.kind = 'normal' AND r.started_at >= ? AND r.status IN ('done', 'error')
-         ORDER BY a.is_primary DESC, a.id, r.id DESC LIMIT 40",
+        // 每个任务先取最新一次，再取次新的，跑得勤的任务不会把别的助手挤掉。
+        // 改过或回滚过的结果只算当前那一版。
+        "SELECT assistant, title, status, content, error FROM (
+           SELECT a.name AS assistant, a.id AS aid, t.title, r.id, r.status, r.content, r.error,
+                  ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY r.id DESC) AS nth
+           FROM runs r JOIN tasks t ON t.id = r.task_id JOIN conversations c ON c.id = t.conversation_id
+           JOIN assistants a ON a.id = c.assistant_id
+           WHERE t.user_id = ? AND t.kind = 'normal' AND r.started_at >= ? AND r.status IN ('done', 'error')
+             AND (r.id = t.current_run_id OR NOT EXISTS (
+               SELECT 1 FROM runs v WHERE v.parent_id = r.id AND v.status = 'done'))
+             AND (t.current_run_id IS NULL OR r.parent_id IS NULL OR r.parent_id != t.current_run_id)
+         ) WHERE nth <= 3 ORDER BY nth, aid, id DESC LIMIT 60",
         vec![user_id.into(), since.clone().into()],
     )
     .await?;
@@ -141,6 +142,7 @@ pub async fn material(state: &AppState, user_id: i64, timezone: &str) -> AppResu
     if runs.is_empty() {
         s.push_str("没有任务运行。\n");
     }
+    let mut omitted = false;
     for r in &runs {
         let line = if r.status == "done" {
             format!(
@@ -159,10 +161,13 @@ pub async fn material(state: &AppState, user_id: i64, timezone: &str) -> AppResu
             )
         };
         if s.chars().count() + line.chars().count() > MAX_TOTAL {
-            s.push_str("- 其余较早的结果略去\n");
-            break;
+            omitted = true;
+            continue;
         }
         s.push_str(&line);
+    }
+    if omitted {
+        s.push_str("- 还有一些结果因为太长没有列出\n");
     }
     if !subs.is_empty() {
         s.push_str("\n【订阅】\n");

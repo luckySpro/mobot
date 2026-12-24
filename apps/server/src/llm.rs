@@ -354,9 +354,12 @@ pub async fn converse(
         .sum::<i64>()
         + estimate_tokens(system);
     let mut step = 0;
+    // 有些兼容接口认得工具，却不认 tool_choice。
+    let mut no_choice = false;
     loop {
         let mut b = body(t, system, &msgs, &specs, max_tokens);
-        if step >= max_steps && !specs.is_empty() {
+        let forbid = step >= max_steps && !specs.is_empty() && !no_choice;
+        if forbid {
             // 最后一轮不许再调用工具，用已有信息作答。历史里有工具消息，所以工具说明仍要带上。
             b["tool_choice"] = match t.kind {
                 ProviderKind::Openai => json!("none"),
@@ -373,6 +376,19 @@ pub async fn converse(
         })
         .await;
         if let Err(e) = res {
+            if forbid
+                && matches!(
+                    e,
+                    LlmError::Http {
+                        status: 400 | 422,
+                        ..
+                    }
+                )
+            {
+                no_choice = true;
+                progress.current = None;
+                continue;
+            }
             // 有些兼容接口不支持工具，直接报参数错误：退回普通对话。
             if step == 0
                 && !specs.is_empty()
