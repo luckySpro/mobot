@@ -853,6 +853,7 @@ pub async fn distill(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod distill_tests {
     use super::*;
 
