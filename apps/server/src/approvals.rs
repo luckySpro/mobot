@@ -10,7 +10,7 @@ use crate::sql::{self, all, exec, one, scalar};
 use crate::tasks::Resume;
 use crate::{AppState, llm, notify, settings};
 use mobot_api_types as api;
-use sea_orm::FromQueryResult;
+use sea_orm::{FromQueryResult, TransactionTrait};
 use serde::{Deserialize, Serialize};
 
 /// 这次运行花掉的 token 怎么记账（拒绝或超时时用）。
@@ -460,9 +460,31 @@ async fn drop_run(
         "rejected" => "结果被拒绝，没有送达",
         _ => "审批超时，没有送达",
     };
+    // 一个事务里做完，并且只在运行还停着时才记账：重启后补做也不会重复扣。
+    let txn = state.db.write.begin().await?;
+    let changed = exec(
+        &txn,
+        "UPDATE runs SET status = ?, error = ?, cost = ?, input_tokens = ?, output_tokens = ?, finished_at = ?
+         WHERE id = ? AND status IN ('waiting', 'review')",
+        vec![
+            status.into(),
+            note.into(),
+            cost.into(),
+            usage.input.into(),
+            usage.output.into(),
+            now.clone().into(),
+            r.run_id.into(),
+        ],
+    )
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        txn.rollback().await?;
+        return Ok(());
+    }
     if usage.input + usage.output > 0 {
         exec(
-            &state.db.write,
+            &txn,
             "INSERT INTO ledger (user_id, kind, delta, key_source, model, input_tokens, output_tokens, cached_tokens,
                                  multiplier_milli, estimated, note, run_id, created_at)
              VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -484,25 +506,12 @@ async fn drop_run(
         .await?;
     }
     exec(
-        &state.db.write,
-        "UPDATE runs SET status = ?, error = ?, cost = ?, input_tokens = ?, output_tokens = ?, finished_at = ? WHERE id = ?",
-        vec![
-            status.into(),
-            note.into(),
-            cost.into(),
-            usage.input.into(),
-            usage.output.into(),
-            now.clone().into(),
-            r.run_id.into(),
-        ],
-    )
-    .await?;
-    exec(
-        &state.db.write,
+        &txn,
         "UPDATE tasks SET last_status = ?, last_run_at = ?, current_run_id = NULL WHERE id = ?",
         vec![status.into(), now.into(), r.task_id.into()],
     )
     .await?;
+    txn.commit().await?;
     Ok(())
 }
 

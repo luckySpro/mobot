@@ -10,8 +10,8 @@ import { disablePush, registerWorker } from './push'
 
 setUnauthorizedHandler(() => {
   // 登录失效：浏览器这边的推送订阅也撤掉（服务器那边下次投递失败时会自己清理）。
-  void disablePush()
   setToken(null)
+  void disablePush(true)
   session.user = null
   resetStore()
   router.replace({ name: 'login', query: { next: router.currentRoute.value.fullPath } })

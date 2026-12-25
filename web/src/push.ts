@@ -64,11 +64,14 @@ export async function enablePush(publicKey: string) {
   }
 }
 
-/** 关掉这台设备的通知。退出登录前也会调用：别让下一个登录的人收到上一个账号的通知。 */
-export async function disablePush() {
+/**
+ * 关掉这台设备的通知。退出登录前也会调用：别让下一个登录的人收到上一个账号的通知。
+ * `localOnly`：登录已失效时只撤浏览器这边，不再请求服务器（请求会再次 401）。
+ */
+export async function disablePush(localOnly = false) {
   if (!supported()) return
   const sub = await current().catch(() => null)
   if (!sub) return
-  await post('/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {})
+  if (!localOnly) await post('/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {})
   await sub.unsubscribe().catch(() => {})
 }

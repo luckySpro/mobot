@@ -185,9 +185,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # 没有升级签名时各平台不上传片段，这一步找不到东西：不算失败，下一步会跳过。
+      # 有升级签名时各平台都会上传片段；没有签名时不下载，下一步跳过。
+      - name: 是否有升级签名
+        id: signing
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: echo "enabled=$([ -n "$KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
-        continue-on-error: true
+        if: steps.signing.outputs.enabled == 'true'
         with:
           pattern: frag-*
           merge-multiple: true
@@ -203,10 +208,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$(ls frag 2>/dev/null)" ]; then
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "::warning::没有升级签名，跳过 latest.json 与 policy.json；已安装的客户端不会收到这个版本的升级提示"
             exit 0
           fi
+          # 有签名时四个平台的片段一个都不能少，否则停下，别发出缺平台的升级目录。
+          for p in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
+            test -s "frag/$p.json" || { echo "::error::缺少 $p 的升级片段"; exit 1; }
+          done
           if [ "${{ inputs.force }}" = true ]; then
             min="$V"
           else

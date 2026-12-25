@@ -51,7 +51,9 @@ let ready = false
 watch(
   () => [d.name, d.description, d.body],
   () => {
-    if (ready) replay.value = null
+    if (!ready) return
+    replay.value = null
+    replaySeq++
   },
   { flush: 'sync' },
 )
@@ -59,11 +61,15 @@ watch(
 const lines = computed(() => (replay.value ? diffLines(d.original_output, replay.value.text) : []))
 const changed = computed(() => lines.value.filter((l) => l.kind !== 'same').length)
 
+// 编辑后清掉对比时也让在途的回放作废，免得旧结果晚到又显示出来。
+let replaySeq = 0
 async function runReplay() {
+  const n = ++replaySeq
   replaying.value = true
   err.value = ''
   try {
-    replay.value = await post<SkillTrialResult>('/skills/replay', { name: d.name, body: d.body, input: d.sample_input })
+    const r = await post<SkillTrialResult>('/skills/replay', { name: d.name, body: d.body, input: d.sample_input })
+    if (n === replaySeq) replay.value = r
   } catch (e) {
     err.value = errText(e, tr('回放失败'))
   } finally {
