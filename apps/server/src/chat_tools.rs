@@ -298,7 +298,22 @@ pub async fn act(
     } else {
         api::CardState::Dismissed
     };
-    let data = card.data.clone();
+    let mut data = card.data.clone();
+    if let (
+        api::CardData::Skill {
+            name,
+            description,
+            body,
+            ..
+        },
+        Some(d),
+    ) = (&mut data, &a.skill)
+    {
+        // 回放测试时改过草稿：存改过的版本。卡片上显示的还是原来的提议。
+        *name = d.name.clone();
+        *description = d.description.clone();
+        *body = d.body.clone();
+    }
     let claimed = serde_json::to_string(&cards).map_err(anyhow::Error::from)?;
     if !swap(state, message_id, &r.cards, &claimed).await? {
         return Err(AppError::Conflict("这张卡片刚刚被处理过了".into()));

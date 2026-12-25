@@ -1936,6 +1936,93 @@ async fn approvals_expire_and_survive_restart() {
 }
 
 #[tokio::test]
+async fn paused_runs_block_new_runs_deadline_holds_and_restart_recovers() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let mut body = daily("早报");
+    body["review_mode"] = json!("always");
+    let task = t.task(&alice, body).await;
+    let tid = task["id"].as_i64().unwrap();
+    let conv = task["conversation_id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+
+    // 等审核期间：手动运行被拒，定时运行记为跳过，不会再出一份结果。
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/tasks/{tid}/run"),
+            Some(&alice),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    tasks::execute(&t.state, tid, "schedule", 0, None)
+        .await
+        .unwrap();
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "skipped");
+    assert_eq!(runs[1]["status"], "review");
+    assert_eq!(pending(&t, &alice).await.len(), 1);
+
+    // 决定后、接着跑之前服务停了：重启时补做。
+    let aid = pending(&t, &alice).await[0]["id"].as_i64().unwrap();
+    mobot_server::approvals::decide(&t.state, alice_id(&t, &alice).await, aid, true)
+        .await
+        .unwrap();
+    assert_eq!(mobot_server::approvals::recover(&t.state).await.unwrap(), 1);
+    for _ in 0..100 {
+        if t.messages(&alice, conv)
+            .await
+            .iter()
+            .any(|m| m["kind"] == "result")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        t.messages(&alice, conv)
+            .await
+            .iter()
+            .any(|m| m["kind"] == "result")
+    );
+    assert_eq!(mobot_server::approvals::recover(&t.state).await.unwrap(), 0);
+
+    // 过了期限、调度还没作废：也不能再同意。
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let aid = pending(&t, &alice).await[0]["id"].as_i64().unwrap();
+    sql::exec(
+        &t.state.db.write,
+        "UPDATE approvals SET expires_at = '2000-01-01T00:00:00Z' WHERE status = 'pending'",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/approve"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "expired");
+}
+
+async fn alice_id(t: &T, token: &str) -> i64 {
+    let (_, me) = t.call("GET", "/api/me", Some(token), None).await;
+    me["id"].as_i64().unwrap()
+}
+
+#[tokio::test]
 async fn task_modes_are_validated() {
     let t = setup().await;
     let alice = t.login("alice", "alice-pass-123").await;

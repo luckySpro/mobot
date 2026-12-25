@@ -728,6 +728,13 @@ struct Msg {
     content: String,
 }
 
+#[derive(FromQueryResult)]
+struct TimelineMsg {
+    role: String,
+    content: String,
+    cards: String,
+}
+
 /// 从对话里找回放样例：最近一组“用户请求 → 有实际内容的回答”。
 fn pick_sample(msgs: &[Msg]) -> Option<(String, String)> {
     let pairs: Vec<(&Msg, &Msg)> = msgs
@@ -743,18 +750,22 @@ fn pick_sample(msgs: &[Msg]) -> Option<(String, String)> {
         .map(|(u, a)| (u.content.clone(), a.content.clone()))
 }
 
-/// 从 JSON 回答里取出技能草稿；模型偶尔会包一层代码块或加说明。
+/// 从 JSON 回答里取出技能草稿；模型偶尔会包一层代码块、前后加说明（说明里也可能有花括号）。
 fn parse_draft(text: &str) -> Option<api::SkillDraftIn> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    let v: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
-    let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
-    let d = api::SkillDraftIn {
-        name: get("name"),
-        description: get("description"),
-        body: get("body"),
-    };
-    (!d.name.is_empty() && !d.body.is_empty()).then_some(d)
+    text.match_indices('{').find_map(|(i, _)| {
+        // 从这个花括号开始读一个完整的 JSON 值，后面的文字不管。
+        let v: serde_json::Value = serde_json::Deserializer::from_str(&text[i..])
+            .into_iter()
+            .next()?
+            .ok()?;
+        let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
+        let d = api::SkillDraftIn {
+            name: get("name"),
+            description: get("description"),
+            body: get("body"),
+        };
+        (!d.name.is_empty() && !d.body.is_empty()).then_some(d)
+    })
 }
 
 /// 把一段对话沉淀成技能草稿（不保存），并给出回放样例。
@@ -765,15 +776,32 @@ pub async fn distill(
     r: &api::DistillRequest,
 ) -> AppResult<api::SkillDraft> {
     crate::chat::owned(state, user, conversation_id).await?;
-    let mut msgs: Vec<Msg> = all(
+    // 和对话页看到的一样：话题自己的消息，加上合并显示进来的任务结果；不含系统提醒；
+    // 只有卡片的回答也算一轮，卡片写成文字说明。
+    let rows: Vec<TimelineMsg> = all(
         &state.db.read,
-        "SELECT role, content FROM messages
-         WHERE conversation_id = ? AND status = 'done' AND id <= COALESCE(?, id) AND content <> ''
-         ORDER BY id DESC LIMIT 30",
-        vec![conversation_id.into(), r.message_id.into()],
+        &format!(
+            "SELECT role, content, cards FROM messages m
+             WHERE {} AND m.status = 'done' AND m.kind != 'notice' AND m.id <= COALESCE(?, m.id)
+               AND (m.content != '' OR m.cards != '[]')
+             ORDER BY m.id DESC LIMIT 30",
+            crate::chat::TIMELINE
+        ),
+        {
+            let mut v = crate::chat::timeline_args(conversation_id);
+            v.push(r.message_id.into());
+            v
+        },
     )
     .await?;
-    msgs.reverse();
+    let msgs: Vec<Msg> = rows
+        .into_iter()
+        .rev()
+        .map(|m| Msg {
+            role: m.role,
+            content: format!("{}{}", m.content, crate::chat_tools::cards_note(&m.cards)),
+        })
+        .collect();
     let (sample_input, original_output) = pick_sample(&msgs).unwrap_or_default();
     let (draft, charged) = match &r.draft {
         Some(d) => (d.clone(), 0),
@@ -831,11 +859,13 @@ pub async fn distill(
             (d, charged)
         }
     };
+    // 和保存时一样去掉开头的 /，界面上显示和调用的名字才对得上。
     let name: String = draft
         .name
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("")
+        .trim_start_matches('/')
         .chars()
         .take(40)
         .collect();
@@ -863,6 +893,12 @@ mod distill_tests {
         assert_eq!(d.name, "周报");
         assert!(parse_draft("{\"name\":\"\",\"body\":\"x\"}").is_none());
         assert!(parse_draft("没有 JSON").is_none());
+        // 草稿后面跟着带花括号的说明，也能取出来。
+        let d = parse_draft("{\"name\":\"周报\",\"body\":\"x\"}\n说明：{0} 是占位符").unwrap();
+        assert_eq!(d.name, "周报");
+        // 前面的说明里有花括号也行。
+        let d = parse_draft("格式是 {name, body}：{\"name\":\"日报\",\"body\":\"y\"}").unwrap();
+        assert_eq!(d.name, "日报");
     }
 
     #[test]

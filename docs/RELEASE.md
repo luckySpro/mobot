@@ -19,7 +19,7 @@ pnpm tauri signer generate -w ~/.mobot/updater.key
 
 1. 把版本号改成新版本并提交：根目录 `Cargo.toml` 的 `version`、`apps/desktop/Cargo.toml`、`apps/desktop/tauri.conf.json`、`apps/desktop/package.json`。四处必须一致。
 2. Actions → **Release** → Run workflow，填版本号（如 `0.2.0`）。
-   - **强制升级**：勾选后最低版本设为本次版本，旧客户端会弹出不能关闭的升级窗口。不勾选时最低版本取 `update-policy.json`。
+   - **强制升级**：勾选后最低版本设为本次版本，旧客户端会弹出不能关闭的升级窗口。不勾选时最低版本取 `update-policy.json` 和上一个公开版本的最低版本中较大的，所以强制过一次后不会被之后的普通发布降回去。
    - **直接公开**：不勾选会留草稿，先下载安装包验收，再在 Releases 页面公开。
 3. 草稿里应该有：服务端 `mobot-server_<版本>_linux-x64.tar.gz`、macOS 两个 dmg、Windows 安装包、Linux AppImage 和 deb、各平台 `SHA256SUMS`，以及 `latest.json`、`policy.json`、`policy.json.sig`（有签名密钥时）。
 
@@ -27,7 +27,9 @@ pnpm tauri signer generate -w ~/.mobot/updater.key
 
 ## 本地验证升级
 
-`MOBOT_UPDATE_BASE` 指向一个本地目录或 http 地址（里面放 `latest.json`、`policy.json`、`policy.json.sig` 和安装包），客户端就从这里检查。测试构建要在配置里允许 http：`plugins.updater.dangerousInsecureTransportProtocol: true`，只用于测试。
+`MOBOT_UPDATE_BASE` 指向一个 http 地址（里面放 `latest.json`、`policy.json`、`policy.json.sig` 和安装包），客户端就从这里检查和下载。例如在放这些文件的目录运行 `python3 -m http.server 8000`，再设 `MOBOT_UPDATE_BASE=http://127.0.0.1:8000`。测试构建要在配置里允许 http：`plugins.updater.dangerousInsecureTransportProtocol: true`，只用于测试。
+
+也可以指向一个本地目录，但那样只能检查策略（看到弹窗），应用内安装需要 http 地址：升级插件只接受 http(s)。
 
 ## 验证记录
 

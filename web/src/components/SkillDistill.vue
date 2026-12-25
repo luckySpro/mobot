@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import { post } from '../api'
@@ -11,10 +11,17 @@ import type { SkillDraft } from '../api/types/SkillDraft'
 import type { SkillDraftIn } from '../api/types/SkillDraftIn'
 import type { SkillTrialResult } from '../api/types/SkillTrialResult'
 import type { Skill } from '../api/types/Skill'
+import type { Message } from '../api/types/Message'
 
 /** 把一段对话沉淀成技能：生成草稿 → 回放当初的请求对比 → 保存 → 一键设为定时（前几次先审核）。 */
-const p = defineProps<{ conversationId: number; messageId?: number | null; draft?: SkillDraftIn | null }>()
-const emit = defineEmits<{ close: [] }>()
+const p = defineProps<{
+  conversationId: number
+  messageId?: number | null
+  draft?: SkillDraftIn | null
+  /** 从助手提议的技能卡片打开：保存时就是确认那张卡片，不另存一份。 */
+  cardIndex?: number | null
+}>()
+const emit = defineEmits<{ close: []; card: [Message] }>()
 const router = useRouter()
 
 const loading = ref(true)
@@ -23,7 +30,7 @@ const d = reactive({ name: '', description: '', body: '', sample_input: '', orig
 const charged = ref(0)
 const replay = ref<SkillTrialResult | null>(null)
 const replaying = ref(false)
-const saved = ref<Skill | null>(null)
+const savedId = ref<number | null>(null)
 const saving = ref(false)
 
 onMounted(async () => {
@@ -31,12 +38,23 @@ onMounted(async () => {
     const r = await post<SkillDraft>(`/conversations/${p.conversationId}/distill`, { message_id: p.messageId ?? null, draft: p.draft ?? null })
     Object.assign(d, r)
     charged.value = r.charged
+    ready = true
   } catch (e) {
     err.value = errText(e, tr('生成失败'))
   } finally {
     loading.value = false
   }
 })
+
+// 改了名称、用途或做法，之前的回放就不再对应要存的版本。
+let ready = false
+watch(
+  () => [d.name, d.description, d.body],
+  () => {
+    if (ready) replay.value = null
+  },
+  { flush: 'sync' },
+)
 
 const lines = computed(() => (replay.value ? diffLines(d.original_output, replay.value.text) : []))
 const changed = computed(() => lines.value.filter((l) => l.kind !== 'same').length)
@@ -61,7 +79,17 @@ async function save() {
   saving.value = true
   err.value = ''
   try {
-    saved.value = await post<Skill>('/skills', { source: 'paste', text: skillMd() })
+    if (p.cardIndex != null && p.messageId != null) {
+      const m = await post<Message>(`/messages/${p.messageId}/cards/${p.cardIndex}`, {
+        accept: true,
+        value: null,
+        skill: { name: d.name, description: d.description, body: d.body },
+      })
+      emit('card', m)
+      savedId.value = m.cards[p.cardIndex]?.result_id ?? null
+    } else {
+      savedId.value = (await post<Skill>('/skills', { source: 'paste', text: skillMd() })).id
+    }
     toast(tr('已存成技能'))
   } catch (e) {
     err.value = errText(e, tr('保存失败'))
@@ -70,8 +98,8 @@ async function save() {
   }
 }
 function schedule() {
-  if (!saved.value) return
-  router.push({ name: 'task', params: { id: 'new' }, query: { title: d.name, prompt: d.sample_input, skill: saved.value.id, review: 'first' } })
+  if (savedId.value == null) return
+  router.push({ name: 'task', params: { id: 'new' }, query: { title: d.name, prompt: d.sample_input, skill: savedId.value, review: 'first' } })
   emit('close')
 }
 </script>
@@ -86,10 +114,10 @@ function schedule() {
       <div class="bd">
         <p v-if="loading" class="hint">{{ tr('正在从对话里整理做法…') }}</p>
         <template v-else-if="d.body">
-          <p class="hint">{{ tr('只记下做法（步骤和格式），不记这次的具体内容；你的偏好请用“记住”。') }}<template v-if="charged"> {{ tr('整理用了 {0} token。', fmtTokens(charged)) }}</template></p>
-          <label><span>{{ tr('名称') }}</span><input v-model="d.name" class="field" maxlength="40" :disabled="!!saved"><small class="hint">{{ tr('以后在对话里用 /{0} 调用', d.name) }}</small></label>
-          <label><span>{{ tr('用途') }}</span><input v-model="d.description" class="field" maxlength="200" :disabled="!!saved"></label>
-          <label><span>{{ tr('做法') }}</span><textarea v-model="d.body" class="field" rows="7" :disabled="!!saved" /></label>
+          <p class="hint">{{ tr('只记下做法（步骤和格式），不记这次的具体内容；你的偏好请用“记住”。') }}<template v-if="charged"> {{ tr('整理扣了 {0} 额度。', fmtTokens(charged)) }}</template></p>
+          <label><span>{{ tr('名称') }}</span><input v-model="d.name" class="field" maxlength="40" :disabled="savedId != null"><small class="hint">{{ tr('以后在对话里用 /{0} 调用', d.name) }}</small></label>
+          <label><span>{{ tr('用途') }}</span><input v-model="d.description" class="field" maxlength="200" :disabled="savedId != null"></label>
+          <label><span>{{ tr('做法') }}</span><textarea v-model="d.body" class="field" rows="7" :disabled="savedId != null" /></label>
           <p v-for="w in d.warnings" :key="w" class="warnbox">{{ w }}</p>
 
           <div class="fld">
@@ -111,7 +139,7 @@ function schedule() {
         <p v-if="err" class="err">{{ err }}</p>
       </div>
       <footer v-if="!loading && d.body">
-        <template v-if="!saved">
+        <template v-if="savedId == null">
           <button type="button" class="btn sec" @click="emit('close')">{{ t('cancel') }}</button>
           <button type="button" class="btn pri" :disabled="saving || !d.name.trim() || !d.body.trim()" @click="save"><Icon name="spark" :size="18" />{{ tr('存下来') }}</button>
         </template>

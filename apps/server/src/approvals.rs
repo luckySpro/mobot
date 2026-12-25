@@ -36,6 +36,9 @@ pub struct Review {
 #[derive(Serialize, Deserialize)]
 struct ToolPayload {
     spent: Spent,
+    /// 停下前已经完成的联网次数（工具调用次数里还有沙箱调用，不能拿来算）
+    #[serde(default)]
+    fetches: i64,
     checkpoint: llm::Checkpoint,
 }
 
@@ -154,8 +157,12 @@ pub async fn pause_for_tool(
         vec![fetches.into(), run_id.into()],
     )
     .await?;
-    let payload = serde_json::to_string(&ToolPayload { spent, checkpoint })
-        .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+    let payload = serde_json::to_string(&ToolPayload {
+        spent,
+        fetches,
+        checkpoint,
+    })
+    .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
     create(
         state,
         task_title,
@@ -299,18 +306,24 @@ pub async fn decide(
     id: i64,
     approve: bool,
 ) -> AppResult<api::Approval> {
+    let now = sql::now();
     let n = exec(
         &state.db.write,
-        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'",
+        "UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?",
         vec![
             (if approve { "approved" } else { "rejected" }).into(),
-            sql::now().into(),
+            now.clone().into(),
             id.into(),
             user_id.into(),
+            now.into(),
         ],
     )
     .await?
     .rows_affected();
+    if n == 0 {
+        // 过了期限但调度还没来得及作废：现在就作废，不再接受决定。
+        expire(state).await?;
+    }
     let r: Row = one(
         &state.db.write,
         &format!("{SELECT} WHERE a.id = ? AND a.user_id = ?"),
@@ -344,6 +357,7 @@ pub async fn apply(state: &AppState, id: i64) -> AppResult<()> {
             Resume::Tool {
                 run_id: r.run_id,
                 approved,
+                fetches: p.fetches,
                 checkpoint: p.checkpoint,
             }
         }
@@ -351,15 +365,17 @@ pub async fn apply(state: &AppState, id: i64) -> AppResult<()> {
             let p: DeliverPayload = serde_json::from_str(&r.payload)
                 .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
             if !approved {
-                drop_run(state, &r, "rejected", &p.spent, p.review.usage).await?;
+                drop_run(
+                    state,
+                    &r,
+                    "rejected",
+                    &p.spent,
+                    p.review.usage,
+                    p.review.estimated,
+                )
+                .await?;
                 return Ok(());
             }
-            exec(
-                &state.db.write,
-                "UPDATE tasks SET review_left = MAX(review_left - 1, 0) WHERE id = ? AND review_mode = 'first'",
-                vec![r.task_id.into()],
-            )
-            .await?;
             Resume::Deliver {
                 run_id: r.run_id,
                 review: p.review,
@@ -374,17 +390,48 @@ pub async fn apply(state: &AppState, id: i64) -> AppResult<()> {
     .await?
     .map(|t| t.trigger)
     .unwrap_or_else(|| "manual".into());
-    let id = crate::tasks::execute_with(state, r.task_id, &trigger, 0, None, Some(resume)).await?;
-    if id != r.run_id {
-        // 恢复前就失败了（比如额度用完），失败记在新的运行里；原来那次标为作废。
+    if let Err(e) =
+        crate::tasks::execute_with(state, r.task_id, &trigger, 0, None, Some(resume)).await
+    {
+        // 接着跑时出错：别让运行一直停在等待状态。
         exec(
             &state.db.write,
-            "UPDATE runs SET status = 'error', error = '恢复时失败，见下一条运行记录', finished_at = ? WHERE id = ?",
-            vec![sql::now().into(), r.run_id.into()],
+            "UPDATE runs SET status = 'error', error = ?, finished_at = ? WHERE id = ? AND status IN ('waiting', 'review', 'running')",
+            vec![
+                format!("确认后接着运行失败：{}", e.message()).into(),
+                sql::now().into(),
+                r.run_id.into(),
+            ],
         )
         .await?;
+        return Err(e);
     }
     Ok(())
+}
+
+/// 服务重启后补做：已经同意或拒绝、但运行还停在等待上的审批（决定后、接着跑之前服务停了）。
+pub async fn recover(state: &AppState) -> AppResult<usize> {
+    #[derive(FromQueryResult)]
+    struct Id {
+        id: i64,
+    }
+    let ids: Vec<Id> = all(
+        &state.db.write,
+        "SELECT a.id FROM approvals a JOIN runs r ON r.id = a.run_id
+         WHERE a.status IN ('approved', 'rejected') AND r.status IN ('waiting', 'review')",
+        vec![],
+    )
+    .await?;
+    let n = ids.len();
+    for Id { id } in ids {
+        let st = state.clone();
+        tokio::spawn(async move {
+            if let Err(e) = apply(&st, id).await {
+                tracing::error!(error = ?e, approval = id, "重启后补做审批失败");
+            }
+        });
+    }
+    Ok(n)
 }
 
 #[derive(FromQueryResult)]
@@ -401,6 +448,7 @@ async fn drop_run(
     status: &str,
     spent: &Spent,
     usage: llm::Usage,
+    estimated: bool,
 ) -> AppResult<()> {
     let cost = if spent.deduct {
         mobot_core::quota::charge(usage.input, usage.output, spent.multiplier_milli)
@@ -417,7 +465,7 @@ async fn drop_run(
             &state.db.write,
             "INSERT INTO ledger (user_id, kind, delta, key_source, model, input_tokens, output_tokens, cached_tokens,
                                  multiplier_milli, estimated, note, run_id, created_at)
-             VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+             VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 r.user_id.into(),
                 (-cost).into(),
@@ -427,6 +475,7 @@ async fn drop_run(
                 usage.output.into(),
                 usage.cached.into(),
                 spent.multiplier_milli.into(),
+                estimated.into(),
                 note.into(),
                 r.run_id.into(),
                 now.clone().into(),
@@ -479,17 +528,17 @@ pub async fn expire(state: &AppState) -> AppResult<u64> {
             continue;
         }
         n += 1;
-        let (spent, usage) = match r.kind.as_str() {
+        let (spent, usage, estimated) = match r.kind.as_str() {
             "tool" => match serde_json::from_str::<ToolPayload>(&r.payload) {
-                Ok(p) => (p.spent, p.checkpoint.usage.unwrap_or_default()),
+                Ok(p) => (p.spent, p.checkpoint.usage.unwrap_or_default(), false),
                 Err(_) => continue,
             },
             _ => match serde_json::from_str::<DeliverPayload>(&r.payload) {
-                Ok(p) => (p.spent, p.review.usage),
+                Ok(p) => (p.spent, p.review.usage, p.review.estimated),
                 Err(_) => continue,
             },
         };
-        drop_run(state, &r, "expired", &spent, usage).await?;
+        drop_run(state, &r, "expired", &spent, usage, estimated).await?;
         let _ = notify::notice(
             state,
             r.conversation_id,

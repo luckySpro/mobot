@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 import type { User } from './api/types/User'
 import { get, getToken, HttpError, post, setToken } from './api'
 import { resetStore } from './store'
+import { disablePush } from './push'
 
 export const session = reactive({
   user: null as User | null,
@@ -29,6 +30,7 @@ export async function loadMe() {
 }
 
 export async function logout() {
+  await disablePush()
   try {
     await post('/auth/logout')
   } catch {

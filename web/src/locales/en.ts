@@ -695,7 +695,7 @@ const d: Record<string, string> = {
   "存成技能": "Save as skill",
   "正在从对话里整理做法…": "Pulling the method out of the conversation…",
   "只记下做法（步骤和格式），不记这次的具体内容；你的偏好请用“记住”。": "Only the method (steps and format) is kept, not this conversation's details. Use “Remember” for your preferences.",
-  "整理用了 {0} token。": "Drafting used {0} tokens.",
+  "整理扣了 {0} 额度。": "Drafting used {0} of your quota.",
   "以后在对话里用 /{0} 调用": "Use it later in chat with /{0}",
   "用途": "What it's for",
   "做法": "Method",

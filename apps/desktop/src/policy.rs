@@ -29,7 +29,7 @@ pub enum Status {
     Unknown,
 }
 
-fn ver(s: &str) -> Option<Version> {
+pub(crate) fn ver(s: &str) -> Option<Version> {
     Version::parse(s.trim().trim_start_matches('v')).ok()
 }
 

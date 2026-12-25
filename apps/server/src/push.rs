@@ -170,6 +170,35 @@ pub fn check_endpoint(endpoint: &str) -> Result<(), String> {
     crate::llm::check_base_url(endpoint, false)
 }
 
+/// 发送用的客户端：先解析域名、确认每个地址都不是内网或本机，再把连接固定到检查过的地址，
+/// 并且不跟随跳转，免得公网地址解析或跳转到内网服务。
+async fn pinned_client(endpoint: &str) -> Result<reqwest::Client, String> {
+    let url = reqwest::Url::parse(endpoint).map_err(|_| "订阅地址格式不对".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "订阅地址缺少域名".to_string())?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| format!("解析不到 {host}"))?
+        .collect();
+    let first = *addrs.first().ok_or_else(|| format!("解析不到 {host}"))?;
+    if addrs.iter().any(|a| crate::egress::is_private(a.ip())) {
+        return Err("推送地址指向内网或本机，已拒绝".into());
+    }
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&host, first)
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(10))
+        .user_agent(concat!("mobot/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("推送客户端初始化失败：{e}"))
+}
+
 pub async fn subscribe(
     state: &AppState,
     user_id: i64,
@@ -233,7 +262,6 @@ struct SubRow {
 
 /// 投递一条。返回 Ok(true) 表示订阅已失效（404 / 410），应删除。
 async fn deliver(
-    state: &AppState,
     key: &EcdsaKeyPair,
     subject: &str,
     s: &SubRow,
@@ -250,8 +278,8 @@ async fn deliver(
         jiff::Timestamp::now().as_second(),
     )?;
     let k = B64.encode(key.public_key().as_ref());
-    let res = state
-        .http
+    let res = pinned_client(&s.endpoint)
+        .await?
         .post(&s.endpoint)
         .header("TTL", TTL)
         .header("Urgency", "high")
@@ -259,7 +287,6 @@ async fn deliver(
         .header("Content-Type", "application/octet-stream")
         .header("Authorization", format!("vapid t={jwt}, k={k}"))
         .body(body)
-        .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| format!("连不上推送服务：{e}"))?;
@@ -298,12 +325,17 @@ pub async fn try_send(
         return Ok(0);
     }
     let key = vapid_key(state).await?;
-    let subject = settings::get_string(state, "notify.push_subject").await?;
+    let mut subject = settings::get_string(state, "notify.push_subject").await?;
+    if !mobot_core::settings::push_contact_ok(&subject) {
+        // 旧版本存下的值可能不合规：推送服务会拒收，不能让设备因此被当成失效删掉。
+        tracing::warn!(subject = %subject, "推送联系方式格式不对，改用默认值");
+        subject = "mailto:473276@qq.com".into();
+    }
     let body: String = body.chars().take(300).collect();
     let payload = json!({"title": title, "body": body, "url": url}).to_string();
     let mut ok = 0;
     for s in subs {
-        match deliver(state, &key, &subject, &s, payload.as_bytes()).await {
+        match deliver(&key, &subject, &s, payload.as_bytes()).await {
             Ok(false) => {
                 ok += 1;
                 exec(

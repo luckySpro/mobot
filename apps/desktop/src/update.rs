@@ -128,11 +128,17 @@ impl Updates {
             .map(|d| d.as_secs());
         match fresh {
             Some((p, body, sig)) => {
-                let merged = policy::merge(s.policy.as_ref(), &p);
-                // 只有新拿到的策略不比缓存旧时才覆盖缓存原文，保证缓存始终能独立验签。
-                if merged == p || s.policy.is_none() {
-                    let _ = save_cache(&self.cache, &body, &sig);
-                }
+                let mut entries = load_entries(&self.cache, &key);
+                entries.push((
+                    p.clone(),
+                    Cached {
+                        body: String::from_utf8_lossy(&body).into(),
+                        sig,
+                    },
+                ));
+                let entries = keep(entries);
+                let _ = save_entries(&self.cache, &entries);
+                let merged = policy::merge(s.policy.as_ref(), &merged(&entries).unwrap_or(p));
                 s.status = policy::decide(&s.current, Some(&merged));
                 s.policy = Some(merged);
                 s.error = None;
@@ -149,27 +155,79 @@ impl Updates {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Cached {
     body: String,
     sig: String,
 }
 
-fn load_cache(path: &PathBuf, key: &str) -> Option<Policy> {
-    let c: Cached = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    policy::verify(key, c.body.as_bytes(), &c.sig).ok()
+/// 缓存文件：旧版本只存一份，现在最多两份（版本最高的一份、最低版本最高的一份）。
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CacheFile {
+    Many(Vec<Cached>),
+    One(Cached),
 }
 
-fn save_cache(path: &PathBuf, body: &[u8], sig: &str) -> std::io::Result<()> {
+/// 读出缓存里每份签过名的策略，逐份重新验签，验不过的丢掉。
+fn load_entries(path: &PathBuf, key: &str) -> Vec<(Policy, Cached)> {
+    let Some(f) = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<CacheFile>(&b).ok())
+    else {
+        return vec![];
+    };
+    let list = match f {
+        CacheFile::Many(v) => v,
+        CacheFile::One(c) => vec![c],
+    };
+    list.into_iter()
+        .filter_map(|c| {
+            policy::verify(key, c.body.as_bytes(), &c.sig)
+                .ok()
+                .map(|p| (p, c))
+        })
+        .collect()
+}
+
+fn merged(entries: &[(Policy, Cached)]) -> Option<Policy> {
+    entries.iter().fold(None, |acc: Option<Policy>, (p, _)| {
+        Some(policy::merge(acc.as_ref(), p))
+    })
+}
+
+fn load_cache(path: &PathBuf, key: &str) -> Option<Policy> {
+    merged(&load_entries(path, key))
+}
+
+/// 只留两份原文：版本最高的和最低版本最高的。合并结果不是签过名的原文，不能直接存；
+/// 存这两份，重启后各自验签再合并，提高过的最低版本就不会丢。
+fn keep(entries: Vec<(Policy, Cached)>) -> Vec<(Policy, Cached)> {
+    let key = |s: &str| policy::ver(s);
+    let by_version = entries
+        .iter()
+        .max_by(|a, b| key(&a.0.version).cmp(&key(&b.0.version)))
+        .cloned();
+    let by_minimum = entries
+        .iter()
+        .max_by(|a, b| key(&a.0.minimum).cmp(&key(&b.0.minimum)))
+        .cloned();
+    let mut out: Vec<(Policy, Cached)> = by_version.into_iter().collect();
+    if let Some(m) = by_minimum
+        && !out.iter().any(|(_, c)| c.body == m.1.body)
+    {
+        out.push(m);
+    }
+    out
+}
+
+fn save_entries(path: &PathBuf, entries: &[(Policy, Cached)]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let c = Cached {
-        body: String::from_utf8_lossy(body).into(),
-        sig: sig.into(),
-    };
+    let list: Vec<&Cached> = entries.iter().map(|(_, c)| c).collect();
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&c).unwrap_or_default())?;
+    std::fs::write(&tmp, serde_json::to_vec(&list).unwrap_or_default())?;
     std::fs::rename(tmp, path)
 }
 
@@ -191,9 +249,18 @@ pub async fn install<R: Runtime>(
     use tauri_plugin_updater::UpdaterExt;
     let mut endpoints = Vec::new();
     for base in sources() {
-        if let Ok(u) = url::Url::parse(&format!("{base}/latest.json")) {
+        // 升级插件只支持 http(s)：本地目录只能用来检查策略。
+        if let Ok(u) = url::Url::parse(&format!("{base}/latest.json"))
+            && matches!(u.scheme(), "http" | "https")
+        {
             endpoints.push(u);
         }
+    }
+    if endpoints.is_empty() {
+        return Err(
+            "MOBOT_UPDATE_BASE 是本地目录时只能检查更新；要测试安装，请在该目录启动一个 http 服务并改用 http 地址"
+                .into(),
+        );
     }
     let updater = app
         .updater_builder()
@@ -233,4 +300,43 @@ pub fn data_dir<R: Runtime>(app: &AppHandle<R>) -> PathBuf {
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("mobot-desktop"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(v: &str, m: &str) -> (Policy, Cached) {
+        (
+            Policy {
+                version: v.into(),
+                minimum: m.into(),
+                notes: String::new(),
+                pub_date: String::new(),
+            },
+            Cached {
+                body: format!("{v}/{m}"),
+                sig: String::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn keeps_raised_minimum_alongside_newer_version() {
+        // 缓存里最低版本 0.4.0；新拿到的版本更高但最低版本只有 0.2.0：两份都要留。
+        let kept = keep(vec![e("0.5.0", "0.4.0"), e("0.6.0", "0.2.0")]);
+        assert_eq!(kept.len(), 2);
+        let m = merged(&kept).unwrap();
+        assert_eq!((m.version.as_str(), m.minimum.as_str()), ("0.6.0", "0.4.0"));
+        // 同一份既是最高版本又是最高最低版本：只留一份。
+        let kept = keep(vec![e("0.5.0", "0.4.0"), e("0.6.0", "0.6.0")]);
+        assert_eq!(kept.len(), 1);
+        // 历史上多份也只留两份。
+        let kept = keep(vec![
+            e("0.3.0", "0.1.0"),
+            e("0.5.0", "0.5.0"),
+            e("0.7.0", "0.2.0"),
+        ]);
+        assert_eq!(kept.len(), 2);
+    }
 }

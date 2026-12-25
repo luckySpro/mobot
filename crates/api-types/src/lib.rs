@@ -530,6 +530,10 @@ pub struct CardAction {
     /// 凭证卡片填写的值。
     #[serde(default)]
     pub value: Option<String>,
+    /// 技能卡片：回放后改过的名称、用途和做法，存这个版本。
+    #[serde(default)]
+    #[ts(optional)]
+    pub skill: Option<SkillDraftIn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

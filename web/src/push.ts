@@ -49,16 +49,26 @@ function label() {
 
 export async function enablePush(publicKey: string) {
   if ((await Notification.requestPermission()) !== 'granted') throw new Error('denied')
-  const reg = (await registerWorker()) ?? (await navigator.serviceWorker.ready)
+  // 注册失败时不去等 serviceWorker.ready：没有可用的 worker 时它永远不会返回。
+  const reg = await registerWorker()
+  if (!reg) throw new Error('worker')
   let sub = await reg.pushManager.getSubscription()
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) })
   const j = sub.toJSON()
-  await post('/push/subscribe', { endpoint: j.endpoint, keys: { p256dh: j.keys?.p256dh, auth: j.keys?.auth }, label: label() })
+  try {
+    await post('/push/subscribe', { endpoint: j.endpoint, keys: { p256dh: j.keys?.p256dh, auth: j.keys?.auth }, label: label() })
+  } catch (e) {
+    // 服务器没存下：撤掉浏览器这边的订阅，免得界面显示已开启却收不到。
+    await sub.unsubscribe().catch(() => {})
+    throw e
+  }
 }
 
+/** 关掉这台设备的通知。退出登录前也会调用：别让下一个登录的人收到上一个账号的通知。 */
 export async function disablePush() {
-  const sub = await current()
+  if (!supported()) return
+  const sub = await current().catch(() => null)
   if (!sub) return
   await post('/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {})
-  await sub.unsubscribe()
+  await sub.unsubscribe().catch(() => {})
 }

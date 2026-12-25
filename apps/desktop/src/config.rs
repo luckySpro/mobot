@@ -1,7 +1,6 @@
 //! 本机配置：连接哪台 mobot 服务器。保存在系统的应用配置目录里。
 
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -35,10 +34,9 @@ fn plain_http_ok(host: &url::Host<&str>) -> bool {
     match host {
         url::Host::Domain(d) => *d == "localhost" || d.ends_with(".local"),
         url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        // 唯一本地地址 fc00::/7（fc 和 fd 开头都算）。
         url::Host::Ipv6(ip) => {
-            ip.is_loopback()
-                || IpAddr::V6(*ip).to_string().starts_with("fd")
-                || ip.is_unicast_link_local()
+            ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || ip.is_unicast_link_local()
         }
     }
 }
@@ -92,6 +90,9 @@ mod tests {
             "https://a.com:8443/"
         );
         assert!(normalize_server("http://127.0.0.1:8080").is_ok());
+        assert!(normalize_server("http://[fd12::1]:8080").is_ok());
+        assert!(normalize_server("http://[fc00::5]").is_ok());
+        assert!(normalize_server("http://[2001:db8::1]").is_err());
         assert!(normalize_server("http://192.168.1.5").is_ok());
         assert!(normalize_server("http://nas.local:8080").is_ok());
         assert!(normalize_server("http://mobot.example.com").is_err());

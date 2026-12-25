@@ -70,6 +70,9 @@ async fn set_server<R: Runtime>(
     server: State<'_, Server>,
     url: String,
 ) -> Result<String, String> {
+    if upgrade_required(&app) {
+        return Err("需要先升级到新版本".into());
+    }
     let u = config::normalize_server(&url)?;
     let c = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
@@ -110,9 +113,24 @@ struct DesktopStatus {
     unread: u32,
 }
 
+/// 调用来自当前连接的服务器页面。换过服务器后，旧服务器的页面即使还拿着权限也不能再调用。
+fn from_current_server<R: Runtime>(app: &AppHandle<R>, w: &tauri::Webview<R>) -> bool {
+    let Ok(u) = w.url() else { return false };
+    app.try_state::<Server>()
+        .and_then(|s| s.get())
+        .is_some_and(|s| config::same_origin(&s, &u))
+}
+
 /// 服务器页面上报待处理数，显示在托盘提示和 Dock / 任务栏角标上。
 #[tauri::command]
-fn desktop_status<R: Runtime>(app: AppHandle<R>, status: DesktopStatus) {
+fn desktop_status<R: Runtime>(
+    app: AppHandle<R>,
+    webview: tauri::Webview<R>,
+    status: DesktopStatus,
+) {
+    if !from_current_server(&app, &webview) {
+        return;
+    }
     let total = status.pending + status.unread;
     if let Some(tray) = app.tray_by_id("main") {
         let tip = match (status.pending, status.unread) {
@@ -136,7 +154,15 @@ fn desktop_status<R: Runtime>(app: AppHandle<R>, status: DesktopStatus) {
 
 /// 页面在后台时发系统通知。只显示标题和一句摘要，正文留在服务器上。
 #[tauri::command]
-fn desktop_notify<R: Runtime>(app: AppHandle<R>, title: String, body: String) {
+fn desktop_notify<R: Runtime>(
+    app: AppHandle<R>,
+    webview: tauri::Webview<R>,
+    title: String,
+    body: String,
+) {
+    if !from_current_server(&app, &webview) {
+        return;
+    }
     use tauri_plugin_notification::NotificationExt;
     let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     let _ = app
@@ -183,14 +209,13 @@ fn open_download_page<R: Runtime>(app: AppHandle<R>) {
 /// 给服务器源地址开远端权限：只允许上报状态和发通知两条命令。
 fn grant_remote<R: Runtime>(app: &AppHandle<R>, u: &Url) {
     let origin = u.origin().ascii_serialization();
-    let cap = tauri::ipc::CapabilityBuilder::new(format!(
-        "remote-{}",
-        origin.replace([':', '/', '.'], "-")
-    ))
-    .remote(format!("{origin}/*"))
-    .window(MAIN)
-    .permission("allow-desktop-status")
-    .permission("allow-desktop-notify");
+    // 用源地址的十六进制做标识：不同地址不会撞成同一个名字。
+    let id: String = origin.bytes().map(|b| format!("{b:02x}")).collect();
+    let cap = tauri::ipc::CapabilityBuilder::new(format!("remote-{id}"))
+        .remote(format!("{origin}/*"))
+        .window(MAIN)
+        .permission("allow-desktop-status")
+        .permission("allow-desktop-notify");
     if let Err(e) = app.add_capability(cap) {
         log::warn!("remote capability: {e}");
     }
@@ -207,6 +232,11 @@ fn open_server<R: Runtime>(app: &AppHandle<R>, server: &Server, u: Url) -> Resul
 }
 
 fn show_setup<R: Runtime>(app: &AppHandle<R>) {
+    // 强制升级期间不能借“更换服务器”把主窗口打开。
+    if upgrade_required(app) {
+        show_update_window(app, true);
+        return;
+    }
     if let Ok(w) = main_window(app) {
         // 本地页面的地址：Windows 是 http://tauri.localhost，其他平台是 tauri://localhost。
         let base = if cfg!(windows) {
@@ -269,8 +299,21 @@ fn main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>
         .build()
 }
 
+fn upgrade_required<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<update::Updates>()
+        .is_some_and(|u| u.snapshot().status == Status::Required)
+}
+
 fn show_update_window<R: Runtime>(app: &AppHandle<R>, required: bool) {
     if let Some(w) = app.get_webview_window(UPDATE) {
+        if required {
+            // 窗口可能是可选升级时开的：改成强制的样子。
+            let _ = w.set_title("mobot 需要升级");
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_closable(false);
+            let _ = w.set_minimizable(false);
+            let _ = w.unminimize();
+        }
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -398,10 +441,7 @@ fn build_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
 fn focus_main<R: Runtime>(app: &AppHandle<R>) {
     // 强制升级期间只把升级窗口拿到前面。
-    if app
-        .try_state::<update::Updates>()
-        .is_some_and(|u| u.snapshot().status == Status::Required)
-    {
+    if upgrade_required(app) {
         show_update_window(app, true);
         return;
     }

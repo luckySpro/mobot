@@ -715,6 +715,9 @@ pub struct Checkpoint {
     pub pending: Vec<PendingCall>,
     /// 每个需要确认的调用的说明
     pub reasons: Vec<String>,
+    /// 对话消息的格式（存下来的消息只能发回同一种接口）。旧检查点没有这一项。
+    #[serde(default)]
+    pub kind: Option<ProviderKind>,
 }
 
 pub enum Outcome {
@@ -871,6 +874,11 @@ pub async fn resume(
     tools: &dyn Tools,
     max_steps: u32,
 ) -> Result<Outcome, LlmError> {
+    if cp.kind.is_some_and(|k| k != t.kind) {
+        return Err(LlmError::Protocol(
+            "等待确认期间模型换成了另一种接口，这次运行无法接着做，请重新运行".into(),
+        ));
+    }
     let fut = async move {
         let mut msgs = cp.msgs;
         let mut calls = cp.calls;
@@ -1029,6 +1037,7 @@ async fn drive(
                     step,
                     pending,
                     reasons,
+                    kind: Some(t.kind),
                 })));
             }
         }

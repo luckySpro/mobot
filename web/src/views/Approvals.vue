@@ -18,8 +18,13 @@ const open = ref<number | null>(Number(route.query.id) || null)
 const pending = computed(() => list.value.filter((a) => a.status === 'pending'))
 const done = computed(() => list.value.filter((a) => a.status !== 'pending').slice(0, 30))
 
+// 只采用最后发出的那次请求：处理前发出的轮询晚到时，不能把处理过的项放回列表。
+let seq = 0
 async function load() {
-  list.value = await get<Approval[]>('/approvals')
+  const n = ++seq
+  const r = await get<Approval[]>('/approvals')
+  if (n !== seq) return
+  list.value = r
   loaded.value = true
   if (open.value == null && pending.value.length) open.value = pending.value[0].id
 }
@@ -32,6 +37,7 @@ onUnmounted(() => clearInterval(timer))
 
 async function decide(a: Approval, ok: boolean) {
   busy.value = a.id
+  seq++
   try {
     await post(`/approvals/${a.id}/${ok ? 'approve' : 'reject'}`)
     toast(a.kind === 'deliver' ? (ok ? tr('已同意，正在送达') : tr('已拒绝，这次结果不会送达')) : ok ? tr('已同意，任务继续运行') : tr('已拒绝，任务会用已有信息作答'))

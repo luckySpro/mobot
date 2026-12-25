@@ -185,7 +185,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # 没有升级签名时各平台不上传片段，这一步找不到东西：不算失败，下一步会跳过。
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           pattern: frag-*
           merge-multiple: true
@@ -205,7 +207,16 @@ jobs:
             echo "::warning::没有升级签名，跳过 latest.json 与 policy.json；已安装的客户端不会收到这个版本的升级提示"
             exit 0
           fi
-          if [ "${{ inputs.force }}" = true ]; then min="$V"; else min=$(jq -r .minimum update-policy.json); fi
+          if [ "${{ inputs.force }}" = true ]; then
+            min="$V"
+          else
+            # 最低版本只升不降：取仓库里的 update-policy.json 和上一个公开版本的 policy.json 中较大的，
+            # 这样强制过一次之后，后面的普通发布不会把最低版本降回去。
+            base=$(jq -r .minimum update-policy.json)
+            prev=$(curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/policy.json" 2>/dev/null | jq -r '.minimum // empty' 2>/dev/null || true)
+            min=$(printf '%s\n' "$base" "$prev" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          echo "最低版本：$min"
           python3 scripts/release-assets.py catalog "$V" frag "$min" out
           (cd apps/desktop && npx -y @tauri-apps/cli@2.13.1 signer sign ../../out/policy.json)
           test -s out/policy.json.sig

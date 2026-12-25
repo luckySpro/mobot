@@ -6,9 +6,11 @@ import { setUnauthorizedHandler, setToken } from './api'
 import { resetStore } from './store'
 import './styles.css'
 import { loadLang, tr } from './i18n'
-import { registerWorker } from './push'
+import { disablePush, registerWorker } from './push'
 
 setUnauthorizedHandler(() => {
+  // 登录失效：浏览器这边的推送订阅也撤掉（服务器那边下次投递失败时会自己清理）。
+  void disablePush()
   setToken(null)
   session.user = null
   resetStore()

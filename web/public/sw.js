@@ -25,14 +25,20 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close()
   const url = (e.notification.data && e.notification.data.url) || '/'
   e.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    (async () => {
+      const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
       for (const c of list) {
-        if (new URL(c.url).origin === self.location.origin && 'focus' in c) {
-          c.navigate(url)
-          return c.focus()
+        if (new URL(c.url).origin !== self.location.origin || !('focus' in c)) continue
+        try {
+          // 不受这个 worker 控制的窗口不能 navigate，会失败：那就新开一个。
+          const w = 'navigate' in c ? await c.navigate(url) : null
+          if (w) return w.focus()
+        } catch {
+          /* 换新窗口打开 */
         }
+        break
       }
       return self.clients.openWindow(url)
-    }),
+    })(),
   )
 })

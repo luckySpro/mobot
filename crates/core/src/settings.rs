@@ -125,6 +125,8 @@ pub enum TextFormat {
     Semver,
     /// 空字符串或 `https://` 开头的地址。
     HttpsUrlOrEmpty,
+    /// 网页推送的联系方式：`mailto:` 邮箱或 `https://` 网址（VAPID 的 sub）。
+    PushContact,
 }
 
 #[derive(Debug, Clone)]
@@ -210,7 +212,19 @@ fn format_ok(f: TextFormat, s: &str) -> bool {
             s.is_empty()
                 || (s.starts_with("https://") && s.len() > 8 && !s.contains(char::is_whitespace))
         }
+        TextFormat::PushContact => push_contact_ok(s),
     }
+}
+
+/// VAPID 联系方式：推送服务会拒绝其他格式。
+pub fn push_contact_ok(s: &str) -> bool {
+    if s.contains(char::is_whitespace) {
+        return false;
+    }
+    if let Some(m) = s.strip_prefix("mailto:") {
+        return matches!(m.split_once('@'), Some((a, b)) if !a.is_empty() && b.contains('.'));
+    }
+    s.starts_with("https://") && s.len() > 8
 }
 
 /// 解析 `主.次.修订`，用于版本比较（0.10.0 > 0.9.0）。
@@ -972,7 +986,7 @@ pub static REGISTRY: &[SettingDef] = &[
         category: Category::Notify,
         kind: Kind::Text {
             max_len: 200,
-            format: TextFormat::Plain,
+            format: TextFormat::PushContact,
         },
         default: "\"mailto:473276@qq.com\"",
         label: t!(
@@ -1115,6 +1129,10 @@ mod tests {
         assert!(validate("client.min_version", &json!("1.0")).is_err());
         assert!(validate("notify.im_webhook_url", &json!("")).is_ok());
         assert!(validate("notify.im_webhook_url", &json!("http://x")).is_err());
+        assert!(validate("notify.push_subject", &json!("mailto:ops@example.com")).is_ok());
+        assert!(validate("notify.push_subject", &json!("https://example.com")).is_ok());
+        assert!(validate("notify.push_subject", &json!("ops@example.com")).is_err());
+        assert!(validate("notify.push_subject", &json!("mailto:nobody")).is_err());
         assert_eq!(
             validate("runtime.default_timezone", &json!("  UTC ")),
             Ok(json!("UTC"))

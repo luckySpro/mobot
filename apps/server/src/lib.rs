@@ -84,6 +84,15 @@ impl AppState {
         if runs > 0 {
             tracing::warn!(count = runs, "上次退出时有定时运行未完成，已标记为中断");
         }
+        let resumed = approvals::recover(&state)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message()))?;
+        if resumed > 0 {
+            tracing::warn!(
+                count = resumed,
+                "上次退出前已处理的审批没来得及接着运行，现在补做"
+            );
+        }
         Ok(state)
     }
 }
