@@ -24,7 +24,7 @@ pub struct Turn {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub input: i64,
     pub output: i64,
@@ -687,6 +687,39 @@ pub trait Tools: Send + Sync {
         name: &'a str,
         args: &'a Value,
     ) -> futures_util::future::BoxFuture<'a, String>;
+    /// 这次调用要不要先停下来等用户确认；返回给用户看的说明。默认不用确认。
+    fn gate<'a>(
+        &'a self,
+        _name: &'a str,
+        _args: &'a Value,
+    ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
+/// 一次待执行的工具调用（与模型厂商格式无关）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PendingCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+
+/// 检查点：工具调用前停下时的完整对话状态，存进数据库，用户同意后从这里接着跑。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Checkpoint {
+    pub msgs: Vec<Value>,
+    pub usage: Option<Usage>,
+    pub calls: u32,
+    pub step: u32,
+    pub pending: Vec<PendingCall>,
+    /// 每个需要确认的调用的说明
+    pub reasons: Vec<String>,
+}
+
+pub enum Outcome {
+    Done(Completion),
+    Suspended(Box<Checkpoint>),
 }
 
 pub struct Completion {
@@ -770,97 +803,246 @@ pub async fn complete(
     tools: Option<&dyn Tools>,
     max_steps: u32,
 ) -> Result<Completion, LlmError> {
-    let fut = async {
-        let specs = tools.map(|x| x.specs()).unwrap_or_default();
-        let mut usage: Option<Usage> = None;
-        let mut calls = 0u32;
-        let mut msgs: Vec<Value> = match t.kind {
-            ProviderKind::Openai => vec![
-                json!({"role": "system", "content": system}),
-                json!({"role": "user", "content": prompt}),
-            ],
-            ProviderKind::Anthropic => vec![json!({"role": "user", "content": prompt})],
-        };
-        for step in 0..=max_steps {
-            let allow_tools = !specs.is_empty() && step < max_steps;
-            let mut body = match t.kind {
-                ProviderKind::Openai => {
-                    json!({"model": t.model, "messages": msgs, "max_tokens": max_tokens})
-                }
-                ProviderKind::Anthropic => {
-                    json!({"model": t.model, "system": system, "messages": msgs, "max_tokens": max_tokens})
-                }
+    let msgs = first_msgs(t.kind, system, prompt);
+    let fut = drive(
+        http, t, system, msgs, None, 0, 0, max_tokens, tools, max_steps, false,
+    );
+    match tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| LlmError::Timeout)??
+    {
+        Outcome::Done(c) => Ok(c),
+        // 没有闸门的工具不会停下。
+        Outcome::Suspended(_) => Err(LlmError::Protocol("工具调用需要确认".into())),
+    }
+}
+
+fn first_msgs(kind: ProviderKind, system: &str, prompt: &str) -> Vec<Value> {
+    match kind {
+        ProviderKind::Openai => vec![
+            json!({"role": "system", "content": system}),
+            json!({"role": "user", "content": prompt}),
+        ],
+        ProviderKind::Anthropic => vec![json!({"role": "user", "content": prompt})],
+    }
+}
+
+/// 和 complete 一样，但工具的闸门要求确认时停下，返回检查点。
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_gated(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    prompt: &str,
+    max_tokens: i64,
+    timeout: Duration,
+    tools: &dyn Tools,
+    max_steps: u32,
+) -> Result<Outcome, LlmError> {
+    let msgs = first_msgs(t.kind, system, prompt);
+    let fut = drive(
+        http,
+        t,
+        system,
+        msgs,
+        None,
+        0,
+        0,
+        max_tokens,
+        Some(tools),
+        max_steps,
+        true,
+    );
+    tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| LlmError::Timeout)?
+}
+
+/// 从检查点接着跑。approved 为 false 时告诉模型用户没有同意，让它用已有信息作答。
+#[allow(clippy::too_many_arguments)]
+pub async fn resume(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    cp: Checkpoint,
+    approved: bool,
+    max_tokens: i64,
+    timeout: Duration,
+    tools: &dyn Tools,
+    max_steps: u32,
+) -> Result<Outcome, LlmError> {
+    let fut = async move {
+        let mut msgs = cp.msgs;
+        let mut calls = cp.calls;
+        let mut outs = vec![];
+        for c in &cp.pending {
+            calls += 1;
+            let out = if approved {
+                tools.call(&c.name, &c.args).await
+            } else {
+                "用户没有同意这次操作。不要再尝试，请根据已有信息作答，并说明哪些内容因此没有拿到。"
+                    .to_string()
             };
-            if allow_tools {
-                body["tools"] = tools_json(t.kind, &specs);
-            }
-            let v = post_json(http, t, &body).await?;
-            add_usage(&mut usage, t.kind, &v["usage"]);
-            match t.kind {
-                ProviderKind::Openai => {
-                    let m = &v["choices"][0]["message"];
-                    let tc = m["tool_calls"].as_array().cloned().unwrap_or_default();
-                    if tc.is_empty() || !allow_tools {
-                        return Ok(Completion {
-                            text: m["content"].as_str().unwrap_or("").to_owned(),
-                            usage,
-                            tool_calls: calls,
-                        });
-                    }
-                    msgs.push(json!({"role": "assistant", "content": m["content"].clone(), "tool_calls": tc}));
-                    for c in &tc {
-                        let name = c["function"]["name"].as_str().unwrap_or("");
-                        let args: Value = serde_json::from_str(
-                            c["function"]["arguments"].as_str().unwrap_or("{}"),
-                        )
-                        .unwrap_or(Value::Null);
-                        calls += 1;
-                        let out = match tools {
-                            Some(x) => x.call(name, &args).await,
-                            None => "工具不可用".into(),
-                        };
-                        msgs.push(json!({"role": "tool", "tool_call_id": c["id"], "content": out}));
-                    }
-                }
-                ProviderKind::Anthropic => {
-                    let blocks = v["content"].as_array().cloned().unwrap_or_default();
-                    let uses: Vec<&Value> =
-                        blocks.iter().filter(|b| b["type"] == "tool_use").collect();
-                    if uses.is_empty() || !allow_tools {
-                        let text: String = blocks
-                            .iter()
-                            .filter(|b| b["type"] == "text")
-                            .filter_map(|b| b["text"].as_str())
-                            .collect::<Vec<_>>()
-                            .join("");
-                        return Ok(Completion {
-                            text,
-                            usage,
-                            tool_calls: calls,
-                        });
-                    }
-                    let mut results = vec![];
-                    for u in &uses {
-                        calls += 1;
-                        let name = u["name"].as_str().unwrap_or("");
-                        let out = match tools {
-                            Some(x) => x.call(name, &u["input"]).await,
-                            None => "工具不可用".into(),
-                        };
-                        results.push(
-                            json!({"type": "tool_result", "tool_use_id": u["id"], "content": out}),
-                        );
-                    }
-                    msgs.push(json!({"role": "assistant", "content": blocks}));
-                    msgs.push(json!({"role": "user", "content": results}));
-                }
-            }
+            outs.push(out);
         }
-        Err(LlmError::Protocol("工具调用轮数超出上限".into()))
+        push_results(t.kind, &mut msgs, &cp.pending, outs);
+        drive(
+            http,
+            t,
+            system,
+            msgs,
+            cp.usage,
+            calls,
+            cp.step + 1,
+            max_tokens,
+            Some(tools),
+            max_steps,
+            true,
+        )
+        .await
     };
     tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| LlmError::Timeout)?
+}
+
+fn push_results(
+    kind: ProviderKind,
+    msgs: &mut Vec<Value>,
+    calls: &[PendingCall],
+    outs: Vec<String>,
+) {
+    match kind {
+        ProviderKind::Openai => {
+            for (c, out) in calls.iter().zip(outs) {
+                msgs.push(json!({"role": "tool", "tool_call_id": c.id, "content": out}));
+            }
+        }
+        ProviderKind::Anthropic => {
+            let results: Vec<Value> = calls
+                .iter()
+                .zip(outs)
+                .map(|(c, out)| json!({"type": "tool_result", "tool_use_id": c.id, "content": out}))
+                .collect();
+            msgs.push(json!({"role": "user", "content": results}));
+        }
+    }
+}
+
+/// 工具循环。gated 为 true 时，某一轮里任何调用要确认，就在执行前停下（整轮一起确认）。
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    http: &reqwest::Client,
+    t: &Target,
+    system: &str,
+    mut msgs: Vec<Value>,
+    mut usage: Option<Usage>,
+    mut calls: u32,
+    start: u32,
+    max_tokens: i64,
+    tools: Option<&dyn Tools>,
+    max_steps: u32,
+    gated: bool,
+) -> Result<Outcome, LlmError> {
+    let specs = tools.map(|x| x.specs()).unwrap_or_default();
+    for step in start..=max_steps {
+        let allow_tools = !specs.is_empty() && step < max_steps;
+        let mut body = match t.kind {
+            ProviderKind::Openai => {
+                json!({"model": t.model, "messages": msgs, "max_tokens": max_tokens})
+            }
+            ProviderKind::Anthropic => {
+                json!({"model": t.model, "system": system, "messages": msgs, "max_tokens": max_tokens})
+            }
+        };
+        if allow_tools {
+            body["tools"] = tools_json(t.kind, &specs);
+        }
+        let v = post_json(http, t, &body).await?;
+        add_usage(&mut usage, t.kind, &v["usage"]);
+        // 这一轮的工具调用，统一成 PendingCall；同时把模型这一轮的消息记进对话。
+        let pending: Vec<PendingCall> = match t.kind {
+            ProviderKind::Openai => {
+                let m = &v["choices"][0]["message"];
+                let tc = m["tool_calls"].as_array().cloned().unwrap_or_default();
+                if tc.is_empty() || !allow_tools {
+                    return Ok(Outcome::Done(Completion {
+                        text: m["content"].as_str().unwrap_or("").to_owned(),
+                        usage,
+                        tool_calls: calls,
+                    }));
+                }
+                msgs.push(
+                    json!({"role": "assistant", "content": m["content"].clone(), "tool_calls": tc}),
+                );
+                tc.iter()
+                    .map(|c| PendingCall {
+                        id: c["id"].as_str().unwrap_or("").to_owned(),
+                        name: c["function"]["name"].as_str().unwrap_or("").to_owned(),
+                        args: serde_json::from_str(
+                            c["function"]["arguments"].as_str().unwrap_or("{}"),
+                        )
+                        .unwrap_or(Value::Null),
+                    })
+                    .collect()
+            }
+            ProviderKind::Anthropic => {
+                let blocks = v["content"].as_array().cloned().unwrap_or_default();
+                let uses: Vec<PendingCall> = blocks
+                    .iter()
+                    .filter(|b| b["type"] == "tool_use")
+                    .map(|u| PendingCall {
+                        id: u["id"].as_str().unwrap_or("").to_owned(),
+                        name: u["name"].as_str().unwrap_or("").to_owned(),
+                        args: u["input"].clone(),
+                    })
+                    .collect();
+                if uses.is_empty() || !allow_tools {
+                    let text: String = blocks
+                        .iter()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("");
+                    return Ok(Outcome::Done(Completion {
+                        text,
+                        usage,
+                        tool_calls: calls,
+                    }));
+                }
+                msgs.push(json!({"role": "assistant", "content": blocks}));
+                uses
+            }
+        };
+        if gated && let Some(x) = tools {
+            let mut reasons = vec![];
+            for c in &pending {
+                if let Some(r) = x.gate(&c.name, &c.args).await {
+                    reasons.push(r);
+                }
+            }
+            if !reasons.is_empty() {
+                return Ok(Outcome::Suspended(Box::new(Checkpoint {
+                    msgs,
+                    usage,
+                    calls,
+                    step,
+                    pending,
+                    reasons,
+                })));
+            }
+        }
+        let mut outs = vec![];
+        for c in &pending {
+            calls += 1;
+            outs.push(match tools {
+                Some(x) => x.call(&c.name, &c.args).await,
+                None => "工具不可用".into(),
+            });
+        }
+        push_results(t.kind, &mut msgs, &pending, outs);
+    }
+    Err(LlmError::Protocol("工具调用轮数超出上限".into()))
 }
 
 #[cfg(test)]

@@ -13,4 +13,12 @@ timezone: string | null, enabled: boolean, use_web: boolean,
 /**
  * None 保持不变；空字符串清除。
  */
-notify_url: string | null, };
+notify_url: string | null, 
+/**
+ * None：新建用 none，修改保持不变。
+ */
+confirm_web: string | null, 
+/**
+ * None：新建用 none，修改保持不变。
+ */
+review_mode: string | null, };

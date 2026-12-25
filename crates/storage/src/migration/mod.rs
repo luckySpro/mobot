@@ -10,6 +10,8 @@ mod m0005_assistants;
 mod m0006_chat_cards;
 mod m0007_memory;
 mod m0008_posts;
+mod m0009_approvals;
+mod m0010_push;
 
 pub struct Migrator;
 
@@ -25,6 +27,8 @@ impl MigratorTrait for Migrator {
             Box::new(m0006_chat_cards::Migration),
             Box::new(m0007_memory::Migration),
             Box::new(m0008_posts::Migration),
+            Box::new(m0009_approvals::Migration),
+            Box::new(m0010_push::Migration),
         ]
     }
 }

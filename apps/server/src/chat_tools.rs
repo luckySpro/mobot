@@ -84,6 +84,8 @@ impl ChatTools {
             enabled: true,
             use_web: args["use_web"].as_bool().unwrap_or(false),
             notify_url: None,
+            confirm_web: None,
+            review_mode: None,
         };
         let (schedule, schedule_text) = tasks::check(&self.state, &self.user, &input).await?;
         Ok(self.propose(api::CardData::Task {
@@ -360,6 +362,8 @@ async fn accept(
                 enabled: true,
                 use_web,
                 notify_url: None,
+                confirm_web: None,
+                review_mode: None,
             };
             // 卡片可能放了很久：一次性任务的时间过了就不建。
             tasks::check(state, user, &input).await?;

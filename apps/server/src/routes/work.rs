@@ -389,3 +389,113 @@ pub async fn enable_digest(
 ) -> AppResult<Json<api::Task>> {
     Ok(Json(crate::digest::enable(&s, &u, r.timezone).await?))
 }
+
+// ---------- 2.1 审批 ----------
+
+#[derive(Deserialize)]
+pub struct ApprovalQuery {
+    status: Option<String>,
+}
+
+pub async fn list_approvals(
+    State(s): S,
+    u: CurrentUser,
+    Query(q): Query<ApprovalQuery>,
+) -> AppResult<Json<Vec<api::Approval>>> {
+    Ok(Json(
+        crate::approvals::list(&s, u.user.id, q.status.as_deref()).await?,
+    ))
+}
+
+pub async fn approval_count(State(s): S, u: CurrentUser) -> AppResult<Json<api::ApprovalCount>> {
+    Ok(Json(api::ApprovalCount {
+        pending: crate::approvals::pending_count(&s, u.user.id).await?,
+    }))
+}
+
+async fn decide(
+    s: AppState,
+    u: CurrentUser,
+    id: i64,
+    approve: bool,
+) -> AppResult<Json<api::Approval>> {
+    let a = crate::approvals::decide(&s, u.user.id, id, approve).await?;
+    // 接着跑可能要几分钟，放到后台；页面轮询运行状态即可。
+    tokio::spawn(async move {
+        if let Err(e) = crate::approvals::apply(&s, id).await {
+            tracing::warn!(error = %e, approval = id, "审批后继续执行失败");
+        }
+    });
+    Ok(Json(a))
+}
+
+pub async fn approve(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Approval>> {
+    decide(s, u, id, true).await
+}
+
+pub async fn reject(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Approval>> {
+    decide(s, u, id, false).await
+}
+
+// ---------- 2.1 网页推送 ----------
+
+pub async fn push_info(State(s): S, u: CurrentUser) -> AppResult<Json<api::PushInfo>> {
+    let enabled = crate::settings::get_bool(&s, "notify.web_push").await?;
+    Ok(Json(api::PushInfo {
+        enabled,
+        public_key: if enabled {
+            crate::push::public_key(&s).await?
+        } else {
+            String::new()
+        },
+        devices: crate::push::count(&s, u.user.id).await?,
+    }))
+}
+
+pub async fn push_subscribe(
+    State(s): S,
+    u: CurrentUser,
+    Json(i): Json<api::PushSubscribeRequest>,
+) -> AppResult<StatusCode> {
+    crate::push::subscribe(
+        &s,
+        u.user.id,
+        &i.endpoint,
+        &i.keys.p256dh,
+        &i.keys.auth,
+        &i.label,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn push_unsubscribe(
+    State(s): S,
+    u: CurrentUser,
+    Json(i): Json<api::PushUnsubscribeRequest>,
+) -> AppResult<StatusCode> {
+    crate::push::unsubscribe(&s, u.user.id, &i.endpoint).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn push_test(State(s): S, u: CurrentUser) -> AppResult<Json<api::PushTestResult>> {
+    let n = crate::push::try_send(
+        &s,
+        u.user.id,
+        "mobot 测试通知",
+        "能看到这条，说明推送已经通了。",
+        "/",
+    )
+    .await?;
+    Ok(Json(api::PushTestResult {
+        delivered: n as i64,
+    }))
+}

@@ -1657,3 +1657,343 @@ async fn paid_subscriptions_need_the_switch_and_consent() {
         .await;
     assert_eq!(run("schedule").await.1, 100 - 75);
 }
+
+// ---------- 2.1 审批 ----------
+
+async fn wait_run(t: &T, token: &str, want: &str) -> Value {
+    for _ in 0..100 {
+        let (_, runs) = t.call("GET", "/api/runs", Some(token), None).await;
+        if runs[0]["status"] == want {
+            return runs[0].clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("运行没有变成 {want}");
+}
+
+async fn pending(t: &T, token: &str) -> Vec<Value> {
+    let (s, v) = t
+        .call("GET", "/api/approvals?status=pending", Some(token), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v.as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn web_access_waits_for_approval_and_resumes_from_checkpoint() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "tool").await;
+    let mut body = daily("查资料");
+    body["use_web"] = json!(true);
+    body["confirm_web"] = json!("all");
+    let task = t.task(&alice, body).await;
+    assert_eq!(task["confirm_web"], "all");
+    let tid = task["id"].as_i64().unwrap();
+    let conv = task["conversation_id"].as_i64().unwrap();
+
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    // 停在联网前：运行在等，没送达，也还没扣费。
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "waiting");
+    assert_eq!(t.balance(&alice).await, 1_000_000);
+    let list = pending(&t, &alice).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["kind"], "tool");
+    assert!(
+        list[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("127.0.0.1:9/secret")
+    );
+    let (_, c) = t
+        .call("GET", "/api/approvals/count", Some(&alice), None)
+        .await;
+    assert_eq!(c["pending"], 1);
+    // 别人看不到，也处理不了。
+    let bob = t.login("bob", "bob-pass-1234").await;
+    assert!(pending(&t, &bob).await.is_empty());
+    let aid = list[0]["id"].as_i64().unwrap();
+    let (s, _) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/approve"),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/approve"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // 重复点击不会再跑一次。
+    let (s, _) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/approve"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let run = wait_run(&t, &alice, "done").await;
+    // 两段的 token 合在一起扣：(40+60) + (10+20) = 130。
+    assert_eq!(run["cost"], 130);
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 130);
+    let msgs = t.messages(&alice, conv).await;
+    assert!(
+        msgs.iter()
+            .any(|m| m["kind"] == "result" && m["content"] == "拿不到内网数据")
+    );
+    assert!(pending(&t, &alice).await.is_empty());
+}
+
+#[tokio::test]
+async fn rejected_web_access_still_answers_without_fetching() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "tool").await;
+    let mut body = daily("查资料");
+    body["use_web"] = json!(true);
+    body["confirm_web"] = json!("all");
+    let tid = t.task(&alice, body).await["id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let aid = pending(&t, &alice).await[0]["id"].as_i64().unwrap();
+    let (s, _) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/reject"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let run = wait_run(&t, &alice, "done").await;
+    // 没有真的联网。
+    assert_eq!(run["fetches"], 0);
+}
+
+#[tokio::test]
+async fn first_results_wait_for_review_and_rejection_charges_owner_only() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let mut body = daily("早报");
+    body["review_mode"] = json!("first");
+    let task = t.task(&alice, body).await;
+    assert_eq!(task["review_left"], 3);
+    let tid = task["id"].as_i64().unwrap();
+    let conv = task["conversation_id"].as_i64().unwrap();
+
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "review");
+    assert!(
+        !t.messages(&alice, conv)
+            .await
+            .iter()
+            .any(|m| m["kind"] == "result")
+    );
+    let a = &pending(&t, &alice).await[0];
+    assert_eq!(a["kind"], "deliver");
+    assert_eq!(a["preview"], "今日早报：一切正常");
+    let aid = a["id"].as_i64().unwrap();
+
+    // 拒绝：不送达，花掉的 150 记在主人名下，审核次数不减。
+    t.call(
+        "POST",
+        &format!("/api/approvals/{aid}/reject"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    wait_run(&t, &alice, "rejected").await;
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 150);
+    assert!(
+        !t.messages(&alice, conv)
+            .await
+            .iter()
+            .any(|m| m["kind"] == "result")
+    );
+    let (_, task) = t
+        .call("GET", &format!("/api/tasks/{tid}"), Some(&alice), None)
+        .await;
+    assert_eq!(task["review_left"], 3);
+    assert_eq!(task["last_status"], "rejected");
+
+    // 同意：照常送达和扣费，审核次数减一。
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let aid = pending(&t, &alice).await[0]["id"].as_i64().unwrap();
+    t.call(
+        "POST",
+        &format!("/api/approvals/{aid}/approve"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    wait_run(&t, &alice, "done").await;
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 300);
+    assert!(
+        t.messages(&alice, conv)
+            .await
+            .iter()
+            .any(|m| m["kind"] == "result")
+    );
+    let (_, task) = t
+        .call("GET", &format!("/api/tasks/{tid}"), Some(&alice), None)
+        .await;
+    assert_eq!(task["review_left"], 2);
+
+    // 改成不审核：直接送达。
+    let mut body = daily("早报");
+    body["review_mode"] = json!("none");
+    let (s, v) = t
+        .call(
+            "PUT",
+            &format!("/api/tasks/{tid}"),
+            Some(&alice),
+            Some(body),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "done");
+}
+
+#[tokio::test]
+async fn approvals_expire_and_survive_restart() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "ok").await;
+    let mut body = daily("早报");
+    body["review_mode"] = json!("always");
+    let tid = t.task(&alice, body).await["id"].as_i64().unwrap();
+    tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    // 重启只中断正在跑的，等审批的保留。
+    tasks::mark_interrupted(&t.state).await.unwrap();
+    assert_eq!(pending(&t, &alice).await.len(), 1);
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "review");
+
+    sql::exec(
+        &t.state.db.write,
+        "UPDATE approvals SET expires_at = '2000-01-01T00:00:00Z'",
+        vec![],
+    )
+    .await
+    .unwrap();
+    assert_eq!(mobot_server::approvals::expire(&t.state).await.unwrap(), 1);
+    let (_, runs) = t.call("GET", "/api/runs", Some(&alice), None).await;
+    assert_eq!(runs[0]["status"], "expired");
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 150);
+    let aid = {
+        let (_, v) = t.call("GET", "/api/approvals", Some(&alice), None).await;
+        assert_eq!(v[0]["status"], "expired");
+        v[0]["id"].as_i64().unwrap()
+    };
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/approvals/{aid}/approve"),
+            Some(&alice),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+}
+
+#[tokio::test]
+async fn task_modes_are_validated() {
+    let t = setup().await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let mut body = daily("早报");
+    body["confirm_web"] = json!("sometimes");
+    let (s, _) = t.call("POST", "/api/tasks", Some(&alice), Some(body)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn web_push_subscriptions_are_checked() {
+    use base64::Engine;
+    let t = setup().await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let (s, info) = t.call("GET", "/api/push", Some(&alice), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(info["enabled"], true);
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(info["public_key"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(key.len(), 65);
+    // 公钥固定，不会每次都换。
+    let (_, again) = t.call("GET", "/api/push", Some(&alice), None).await;
+    assert_eq!(again["public_key"], info["public_key"]);
+
+    let p256dh = info["public_key"].clone();
+    let auth = json!("AAAAAAAAAAAAAAAAAAAAAA");
+    for bad in [
+        "http://push.example.com/x",
+        "https://127.0.0.1/x",
+        "https://192.168.1.2/x",
+    ] {
+        let (s, _) = t
+            .call(
+                "POST",
+                "/api/push/subscribe",
+                Some(&alice),
+                Some(json!({"endpoint": bad, "keys": {"p256dh": p256dh, "auth": auth}})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let (s, _) = t
+        .call("POST", "/api/push/subscribe", Some(&alice),
+              Some(json!({"endpoint": "https://push.example.invalid/a", "keys": {"p256dh": "abc", "auth": auth}})))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, v) = t
+        .call("POST", "/api/push/subscribe", Some(&alice),
+              Some(json!({"endpoint": "https://push.example.invalid/a", "keys": {"p256dh": p256dh, "auth": auth}, "label": "测试"})))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let (_, info) = t.call("GET", "/api/push", Some(&alice), None).await;
+    assert_eq!(info["devices"], 1);
+    // 投递失败不报错，只是没送到。
+    let (s, v) = t.call("POST", "/api/push/test", Some(&alice), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["delivered"], 0);
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/push/unsubscribe",
+            Some(&alice),
+            Some(json!({"endpoint": "https://push.example.invalid/a"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, info) = t.call("GET", "/api/push", Some(&alice), None).await;
+    assert_eq!(info["devices"], 0);
+}
