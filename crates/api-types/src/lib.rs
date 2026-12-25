@@ -530,6 +530,10 @@ pub struct CardAction {
     /// 凭证卡片填写的值。
     #[serde(default)]
     pub value: Option<String>,
+    /// 技能卡片：回放后改过的名称、用途和做法，存这个版本。
+    #[serde(default)]
+    #[ts(optional)]
+    pub skill: Option<SkillDraftIn>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -728,6 +732,13 @@ pub struct Task {
     pub last_status: Option<String>,
     #[ts(type = "number | null")]
     pub share_id: Option<i64>,
+    /// 联网前确认：none / credentials（要用凭证时）/ all（每次联网）
+    pub confirm_web: String,
+    /// 结果审核：none / first（前几次）/ always
+    pub review_mode: String,
+    /// first 模式下还要审核的次数
+    #[ts(type = "number")]
+    pub review_left: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -748,6 +759,12 @@ pub struct TaskInput {
     pub use_web: bool,
     /// None 保持不变；空字符串清除。
     pub notify_url: Option<String>,
+    /// None：新建用 none，修改保持不变。
+    #[serde(default)]
+    pub confirm_web: Option<String>,
+    /// None：新建用 none，修改保持不变。
+    #[serde(default)]
+    pub review_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1141,4 +1158,124 @@ pub struct Health {
     pub scheduler_age_secs: Option<i64>,
     #[ts(type = "number")]
     pub overdue_tasks: i64,
+}
+
+// ---------- 2.1 审批 ----------
+
+/// 一条审批：联网前确认（tool）或结果送达前审核（deliver）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Approval {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub task_id: i64,
+    #[ts(type = "number")]
+    pub run_id: i64,
+    pub task_title: String,
+    /// tool | deliver
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    /// deliver 时的结果预览
+    pub preview: Option<String>,
+    /// pending | approved | rejected | expired
+    pub status: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApprovalCount {
+    #[ts(type = "number")]
+    pub pending: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PushInfo {
+    /// 管理员是否开启网页推送
+    pub enabled: bool,
+    /// VAPID 公钥（base64url），关闭时为空
+    pub public_key: String,
+    /// 这个账号已订阅的设备数
+    #[ts(type = "number")]
+    pub devices: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PushKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PushSubscribeRequest {
+    pub endpoint: String,
+    pub keys: PushKeys,
+    /// 设备名，如“桌面端 · macOS”
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PushUnsubscribeRequest {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PushTestResult {
+    #[ts(type = "number")]
+    pub delivered: i64,
+}
+
+// ---------- 2.2 对话沉淀为技能 ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillDraftIn {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DistillRequest {
+    /// 从这条消息往前找样例；不填用最近的对话。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub message_id: Option<i64>,
+    /// 已有草稿（比如对话里提议的技能）：不再让模型生成，只找回放样例。
+    #[serde(default)]
+    pub draft: Option<SkillDraftIn>,
+}
+
+/// 技能草稿和回放样例：sample_input 是当初的请求，original_output 是当初的回答。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillDraft {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub sample_input: String,
+    pub original_output: String,
+    pub warnings: Vec<String>,
+    /// 生成草稿花掉的额度
+    #[ts(type = "number")]
+    pub charged: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillReplayRequest {
+    pub name: String,
+    pub body: String,
+    pub input: String,
 }

@@ -43,6 +43,8 @@ pub async fn enable(
             enabled: true,
             use_web: false,
             notify_url: None,
+            confirm_web: None,
+            review_mode: None,
         };
         return tasks::update(state, user, id, &input).await;
     }
@@ -58,6 +60,8 @@ pub async fn enable(
         enabled: true,
         use_web: false,
         notify_url: None,
+        confirm_web: None,
+        review_mode: None,
     };
     match tasks::create_kind(state, user, &input, "digest").await {
         Ok(t) => Ok(t),

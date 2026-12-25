@@ -401,6 +401,17 @@ impl Tools for ToolSet<'_> {
             format!("没有名为 {name} 的工具")
         })
     }
+
+    fn gate<'b>(&'b self, name: &'b str, args: &'b Value) -> BoxFuture<'b, Option<String>> {
+        Box::pin(async move {
+            for t in &self.parts {
+                if t.specs().iter().any(|s| s.name == name) {
+                    return t.gate(name, args).await;
+                }
+            }
+            None
+        })
+    }
 }
 
 #[cfg(test)]

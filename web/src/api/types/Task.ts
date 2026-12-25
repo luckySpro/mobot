@@ -9,4 +9,16 @@ kind: string, title: string, prompt: string, skill_id: number | null, skill_name
 /**
  * 只回显是否设置及掩码。
  */
-notify_hint: string | null, next_run_at: string | null, last_run_at: string | null, last_status: string | null, share_id: number | null, };
+notify_hint: string | null, next_run_at: string | null, last_run_at: string | null, last_status: string | null, share_id: number | null, 
+/**
+ * 联网前确认：none / credentials（要用凭证时）/ all（每次联网）
+ */
+confirm_web: string, 
+/**
+ * 结果审核：none / first（前几次）/ always
+ */
+review_mode: string, 
+/**
+ * first 模式下还要审核的次数
+ */
+review_left: number, };

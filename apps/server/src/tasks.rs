@@ -74,11 +74,15 @@ struct TaskRow {
     last_run_at: Option<String>,
     last_status: Option<String>,
     share_id: Option<i64>,
+    confirm_web: String,
+    review_mode: String,
+    review_left: i64,
 }
 
 const TASK_SELECT: &str = "SELECT t.id, t.user_id, t.conversation_id, c.assistant_id, t.kind, t.title, t.prompt, t.skill_id,
     k.name AS skill_name, k.body AS skill_body, t.schedule, t.timezone, t.enabled, t.use_web, t.notify_url,
-    t.next_run_at, t.last_run_at, t.last_status, s.id AS share_id
+    t.next_run_at, t.last_run_at, t.last_status, s.id AS share_id,
+    t.confirm_web, t.review_mode, t.review_left
     FROM tasks t JOIN conversations c ON c.id = t.conversation_id LEFT JOIN skills k ON k.id = t.skill_id LEFT JOIN shares s ON s.task_id = t.id";
 
 fn mask_url(state: &AppState, stored: &str) -> Option<String> {
@@ -118,6 +122,9 @@ fn dto(state: &AppState, r: TaskRow) -> api::Task {
         last_run_at: r.last_run_at,
         last_status: r.last_status,
         share_id: r.share_id,
+        confirm_web: r.confirm_web,
+        review_mode: r.review_mode,
+        review_left: r.review_left,
     }
 }
 
@@ -176,7 +183,32 @@ pub async fn check(
     Ok((schedule_to_spec(v.schedule), text))
 }
 
+fn check_modes(i: &api::TaskInput) -> AppResult<()> {
+    if let Some(c) = &i.confirm_web
+        && !["none", "credentials", "all"].contains(&c.as_str())
+    {
+        return Err(field(
+            "confirm_web",
+            "联网确认只能是 none、credentials 或 all",
+        ));
+    }
+    if let Some(r) = &i.review_mode
+        && !["none", "first", "always"].contains(&r.as_str())
+    {
+        return Err(field("review_mode", "结果审核只能是 none、first 或 always"));
+    }
+    Ok(())
+}
+
+/// first 模式下要审核的次数。
+async fn first_reviews(state: &AppState) -> AppResult<i64> {
+    Ok(settings::get_i64(state, "runtime.first_reviews")
+        .await?
+        .max(1))
+}
+
 async fn validate(state: &AppState, user: &CurrentUser, i: &api::TaskInput) -> AppResult<Valid> {
+    check_modes(i)?;
     let title = i.title.trim();
     if title.is_empty() || title.chars().count() > 40 {
         return Err(field("title", "名称需要 1–40 个字"));
@@ -297,6 +329,26 @@ pub async fn create_kind(
     )
     .await?;
     txn.commit().await?;
+    let review = i.review_mode.clone().unwrap_or_else(|| "none".into());
+    let left = if review == "first" {
+        first_reviews(state).await?
+    } else {
+        0
+    };
+    exec(
+        &state.db.write,
+        "UPDATE tasks SET confirm_web = ?, review_mode = ?, review_left = ? WHERE id = ?",
+        vec![
+            i.confirm_web
+                .clone()
+                .unwrap_or_else(|| "none".into())
+                .into(),
+            review.into(),
+            left.into(),
+            id.into(),
+        ],
+    )
+    .await?;
     get(state, user, id).await
 }
 
@@ -341,6 +393,20 @@ pub async fn update(
         vec![v.title.into(), aid.into(), cur.conversation_id.into()],
     )
     .await?;
+    let confirm = i.confirm_web.clone().unwrap_or(cur.confirm_web);
+    let review = i.review_mode.clone().unwrap_or(cur.review_mode.clone());
+    // 改成“前几次审核”时重新计数。
+    let left = match (review.as_str(), cur.review_mode == review) {
+        ("first", false) => first_reviews(state).await?,
+        ("first", true) => cur.review_left,
+        _ => 0,
+    };
+    exec(
+        &state.db.write,
+        "UPDATE tasks SET confirm_web = ?, review_mode = ?, review_left = ? WHERE id = ?",
+        vec![confirm.into(), review.into(), left.into(), id.into()],
+    )
+    .await?;
     get(state, user, id).await
 }
 
@@ -375,6 +441,17 @@ async fn running(state: &AppState, task_id: i64) -> AppResult<bool> {
         > 0)
 }
 
+/// 有一次运行停在审批上（等确认或等审核）。这期间不再开新的运行，免得同意后两次结果一起送达。
+async fn paused(state: &AppState, task_id: i64) -> AppResult<bool> {
+    Ok(scalar(
+        &state.db.write,
+        "SELECT COUNT(*) AS v FROM runs WHERE task_id = ? AND status IN ('waiting', 'review')",
+        vec![task_id.into()],
+    )
+    .await?
+        > 0)
+}
+
 /// 立即运行（或换模型重跑）。在后台执行，马上返回。
 pub async fn run_now(
     state: &AppState,
@@ -385,6 +462,11 @@ pub async fn run_now(
     owned_row(state, user, id).await?;
     if running(state, id).await? {
         return Err(AppError::Conflict("这个任务正在运行，请稍等".into()));
+    }
+    if paused(state, id).await? {
+        return Err(AppError::Conflict(
+            "这个任务有一次运行在等你确认，请先在“审批”里处理".into(),
+        ));
     }
     if let Some(m) = model_id {
         // 提前确认模型可用，免得后台才失败。
@@ -569,7 +651,59 @@ pub async fn execute(
     attempt: i64,
     model_id: Option<i64>,
 ) -> AppResult<i64> {
+    execute_with(state, task_id, trigger, attempt, model_id, None).await
+}
+
+/// 从审批处接着跑：工具确认后继续，或结果审核通过后送达。
+pub enum Resume {
+    Tool {
+        run_id: i64,
+        approved: bool,
+        /// 停下前已经完成的联网次数
+        fetches: i64,
+        checkpoint: llm::Checkpoint,
+    },
+    Deliver {
+        run_id: i64,
+        review: crate::approvals::Review,
+    },
+}
+
+impl Resume {
+    fn run_id(&self) -> i64 {
+        match self {
+            Resume::Tool { run_id, .. } | Resume::Deliver { run_id, .. } => *run_id,
+        }
+    }
+}
+
+pub async fn execute_with(
+    state: &AppState,
+    task_id: i64,
+    trigger: &str,
+    attempt: i64,
+    model_id: Option<i64>,
+    resume: Option<Resume>,
+) -> AppResult<i64> {
     let _permit = state.run_slots.acquire().await.ok();
+    if resume.is_none() && paused(state, task_id).await? {
+        let now = sql::now();
+        return Ok(exec(
+            &state.db.write,
+            "INSERT INTO runs (task_id, trigger, status, attempt, error, started_at, finished_at) VALUES (?, ?, 'skipped', ?, ?, ?, ?)",
+            vec![
+                task_id.into(),
+                trigger.into(),
+                attempt.into(),
+                "上一次运行还在等你确认，这次跳过".into(),
+                now.clone().into(),
+                now.into(),
+            ],
+        )
+        .await?
+        .last_insert_id() as i64);
+    }
+    let resume_id = resume.as_ref().map(Resume::run_id);
     let mut t = row(state, task_id).await?;
     let digest = t.kind == "digest";
     if digest {
@@ -607,6 +741,24 @@ pub async fn execute(
         let started = started.clone();
         async move {
             let finished = (status != "running").then(sql::now);
+            if let Some(id) = resume_id {
+                // 接着跑的是原来那次运行：失败也记在它身上，不另开一条。
+                exec(
+                    &state.db.write,
+                    "UPDATE runs SET status = ?, pay_mode = ?, recipients = ?, model = ?, error = ?, finished_at = ? WHERE id = ?",
+                    vec![
+                        status.into(),
+                        pay.into(),
+                        recipients.into(),
+                        model.into(),
+                        err.into(),
+                        finished.into(),
+                        id.into(),
+                    ],
+                )
+                .await?;
+                return Ok(id);
+            }
             Ok::<i64, AppError>(
                 exec(
                     &state.db.write,
@@ -798,6 +950,20 @@ pub async fn execute(
         .map(|r| r.user_id)
         .collect();
     fetcher.load_names().await;
+    fetcher.confirm = t.confirm_web.clone();
+    if let Some(Resume::Tool {
+        approved, fetches, ..
+    }) = &resume
+    {
+        // 用户同意过，这次运行剩下的联网不再问；已用掉的联网次数接着算。
+        fetcher
+            .approved
+            .store(*approved, std::sync::atomic::Ordering::SeqCst);
+        fetcher.used.store(
+            (*fetches).clamp(0, u32::MAX as i64) as u32,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
     // B 类技能：管理员开了沙箱、技能带 zip 包时，提供 run_script。
     let sandbox = match (t.skill_id, crate::sandbox::cfg(state).await) {
         (Some(sid), Some(cfg)) => {
@@ -840,28 +1006,99 @@ pub async fn execute(
     let toolset = crate::sandbox::ToolSet { parts };
     let max_tokens = settings::get_i64(state, "models.max_output_tokens").await?;
     let run_timeout = settings::get_i64(state, "runtime.run_timeout_secs").await?;
-    let result = llm::complete(
-        &state.http,
-        &route.target,
-        &system,
-        &t.prompt,
-        max_tokens,
-        Duration::from_secs(run_timeout.max(30) as u64),
-        if toolset.parts.is_empty() {
-            None
-        } else {
-            Some(&toolset as &dyn llm::Tools)
-        },
-        max_fetches.max(0) as u32 + sandbox.as_ref().map(|_| 5).unwrap_or(0) + 2,
-    )
-    .await;
-    let fetches = fetcher
-        .used
-        .load(std::sync::atomic::Ordering::SeqCst)
-        .min(fetcher.max) as i64;
+    let max_steps = max_fetches.max(0) as u32 + sandbox.as_ref().map(|_| 5).unwrap_or(0) + 2;
+    let timeout = Duration::from_secs(run_timeout.max(30) as u64);
+    let gated = use_web && t.confirm_web != "none";
+    let mut reviewed: Option<crate::approvals::Review> = None;
+    let outcome = match resume {
+        Some(Resume::Deliver { review, .. }) => {
+            let c = llm::Completion {
+                text: review.text.clone(),
+                usage: Some(review.usage),
+                tool_calls: 0,
+            };
+            reviewed = Some(review);
+            Ok(llm::Outcome::Done(c))
+        }
+        Some(Resume::Tool {
+            approved,
+            checkpoint,
+            ..
+        }) => {
+            llm::resume(
+                &state.http,
+                &route.target,
+                &system,
+                checkpoint,
+                approved,
+                max_tokens,
+                timeout,
+                &toolset,
+                max_steps,
+            )
+            .await
+        }
+        None if gated => {
+            llm::complete_gated(
+                &state.http,
+                &route.target,
+                &system,
+                &t.prompt,
+                max_tokens,
+                timeout,
+                &toolset,
+                max_steps,
+            )
+            .await
+        }
+        None => llm::complete(
+            &state.http,
+            &route.target,
+            &system,
+            &t.prompt,
+            max_tokens,
+            timeout,
+            if toolset.parts.is_empty() {
+                None
+            } else {
+                Some(&toolset as &dyn llm::Tools)
+            },
+            max_steps,
+        )
+        .await
+        .map(llm::Outcome::Done),
+    };
+    let fetches = match &reviewed {
+        Some(r) => r.fetches,
+        None => fetcher
+            .used
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .min(fetcher.max) as i64,
+    };
+    let spent = crate::approvals::Spent {
+        deduct: route.deduct && pay_mode.as_deref() != Some("platform"),
+        multiplier_milli: route.multiplier_milli,
+        model: route.target.model.clone(),
+        key_source: quota::key_source_str(route.key_source).to_string(),
+    };
 
-    let c = match result {
-        Ok(c) if !c.text.trim().is_empty() => c,
+    let c = match outcome {
+        Ok(llm::Outcome::Suspended(cp)) => {
+            crate::approvals::pause_for_tool(
+                state,
+                &t.title,
+                t.user_id,
+                task_id,
+                t.conversation_id,
+                run_id,
+                fetches,
+                *cp,
+                spent,
+            )
+            .await?;
+            return Ok(run_id);
+        }
+        Ok(llm::Outcome::Done(c)) if !c.text.trim().is_empty() => c,
         Ok(_) => {
             finish_error(state, run_id, fetches, "模型没有返回内容").await?;
             fail(state, &t, run_id, attempt, "模型没有返回内容", true).await?;
@@ -874,9 +1111,10 @@ pub async fn execute(
         }
     };
 
-    let (u, estimated) = match c.usage {
-        Some(u) => (u, false),
-        None => (
+    let (u, estimated) = match (&reviewed, c.usage) {
+        (Some(r), _) => (r.usage, r.estimated),
+        (None, Some(u)) => (u, false),
+        (None, None) => (
             llm::Usage {
                 input: rules::estimate_tokens(&system) + rules::estimate_tokens(&t.prompt),
                 output: rules::estimate_tokens(&c.text),
@@ -890,6 +1128,40 @@ pub async fn execute(
     } else {
         0
     };
+    let used_credential = match &reviewed {
+        Some(r) => r.used_credential,
+        None => fetcher
+            .used_credential
+            .load(std::sync::atomic::Ordering::SeqCst),
+    };
+    // 结果审核：送达前先给任务主人看。
+    let need_review = reviewed.is_none()
+        && match t.review_mode.as_str() {
+            "always" => true,
+            "first" => t.review_left > 0,
+            _ => false,
+        };
+    if need_review {
+        crate::approvals::hold_for_review(
+            state,
+            &t.title,
+            t.user_id,
+            task_id,
+            t.conversation_id,
+            run_id,
+            crate::approvals::Review {
+                text: c.text.clone(),
+                usage: u,
+                estimated,
+                fetches,
+                used_credential,
+                cost,
+            },
+            spent,
+        )
+        .await?;
+        return Ok(run_id);
+    }
     let payers = recipients.iter().filter(|r| r.pays).count();
     let mut portions = split_cost(cost, payers).into_iter();
     for r in recipients.iter_mut().filter(|r| r.pays) {
@@ -920,14 +1192,10 @@ pub async fn execute(
         .map_or(t.title.as_str(), |s| s.title.as_str());
     let fee_percent = settings::get_i64(state, "runtime.share_fee_percent").await?;
     // 摘要汇总了各个助手的内容，按用过私人内容算。
-    let private = crate::posts::private_use(
-        memory || digest,
-        fetcher
-            .used_credential
-            .load(std::sync::atomic::Ordering::SeqCst),
-    );
+    let private = crate::posts::private_use(memory || digest, used_credential);
     let mut income = (0, 0);
     let mut delivered = 0_i64;
+    let mut pushed: Vec<(i64, i64)> = vec![];
     let txn = state.db.write.begin().await?;
     for r in &recipients {
         // 运行期间余额可能已经花掉，扣款前再看一次。
@@ -936,6 +1204,7 @@ pub async fn execute(
             continue;
         }
         delivered += 1;
+        pushed.push((r.user_id, r.conversation_id));
         let msg_id = exec(
             &txn,
             "INSERT INTO messages (conversation_id, role, content, status, model, key_source, input_tokens, output_tokens,
@@ -1038,6 +1307,15 @@ pub async fn execute(
         vec![now.into(), task_id.into()],
     )
     .await?;
+    if reviewed.is_some() {
+        // 审核通过并真正送达后，“前几次先审核”才少一次。
+        exec(
+            &txn,
+            "UPDATE tasks SET review_left = MAX(review_left - 1, 0) WHERE id = ? AND review_mode = 'first'",
+            vec![task_id.into()],
+        )
+        .await?;
+    }
     txn.commit().await?;
 
     let price = share.as_ref().map_or(0, |s| s.price);
@@ -1074,6 +1352,17 @@ pub async fn execute(
     }
     for (uid, b0) in before {
         low_balance_notice(state, uid, b0).await;
+    }
+    let preview: String = c.text.chars().take(120).collect();
+    for (uid, conv) in pushed {
+        crate::push::send(
+            state,
+            uid,
+            &format!("“{share_title}”有新结果"),
+            &preview,
+            &format!("/chat/{conv}"),
+        )
+        .await;
     }
     if !t.notify_url.is_empty()
         && let Ok(url) = state.crypto.decrypt(&t.notify_url)
@@ -1421,6 +1710,9 @@ pub async fn tick(state: &AppState, now: Timestamp) -> AppResult<Vec<tokio::task
         std::sync::atomic::Ordering::SeqCst,
     );
     let now_s = jts(now);
+    if let Err(e) = crate::approvals::expire(state).await {
+        tracing::warn!(error = %e, "作废超时审批失败");
+    }
     let catchup_h = settings::get_i64(state, "runtime.catchup_hours").await?;
     let mut handles = vec![];
 

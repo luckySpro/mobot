@@ -1,0 +1,28 @@
+/* 鉴色令牌，与网页版一致 */
+:root { --bg:#F8F4ED; --surface:#FFFEF8; --raise:#F5F0E6; --line:#DAD4CB; --text:#1D1B1C; --text-2:#3B3A3E; --text-3:#5E6468;
+  --accent:#2E5D4A; --accent-soft:#EEF7F2; --on-accent:#FFFEF8; --warn:#806332; --warn-bg:#F9F4DC; --danger:#9E2F2F; --danger-bg:#F2CAC9; color-scheme:light; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#141414; --surface:#1F1F1F; --raise:#2A2A2A; --line:#333236; --text:#F8F4ED; --text-2:#E4DFD7; --text-3:#A8A29A;
+    --accent:#7BC092; --accent-soft:#1A3B2E; --on-accent:#141414; --warn:#F8C471; --warn-bg:#3A3122; --danger:#F2B9B2; --danger-bg:#481E1C; color-scheme:dark; }
+}
+* { box-sizing:border-box; margin:0; padding:0; }
+html, body { height:100%; }
+body { background:var(--bg); color:var(--text); font:15px/1.55 "Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif; -webkit-font-smoothing:antialiased; display:grid; place-items:center; padding:24px; user-select:none; }
+.card { width:100%; max-width:420px; background:var(--surface); border:1px solid var(--line); border-radius:20px; padding:28px; display:flex; flex-direction:column; gap:14px; }
+.brand { display:flex; align-items:center; gap:12px; }
+.brand img { width:44px; height:44px; }
+h1 { font:600 20px/1.3 "Noto Serif SC","Songti SC",serif; }
+.sub { color:var(--text-3); font-size:13px; }
+label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:var(--text-2); }
+input { height:44px; padding:0 14px; border-radius:12px; border:1px solid var(--line); background:var(--raise); color:var(--text); font:inherit; user-select:text; }
+input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+.btn { height:44px; border:0; border-radius:12px; font:600 15px/1 inherit; cursor:pointer; background:var(--accent); color:var(--on-accent); display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0 18px; }
+.btn.sec { background:var(--raise); color:var(--text-2); border:1px solid var(--line); }
+.btn:disabled { opacity:.6; cursor:default; }
+.row { display:flex; gap:10px; }
+.row .btn { flex:1; }
+.err { background:var(--danger-bg); color:var(--danger); border-radius:10px; padding:10px 12px; font-size:13px; overflow-wrap:anywhere; }
+.ok { background:var(--accent-soft); color:var(--accent); border-radius:10px; padding:10px 12px; font-size:13px; }
+.hint { font-size:12px; color:var(--text-3); }
+.foot { font-size:12px; color:var(--text-3); text-align:center; }
+[hidden] { display:none !important; }

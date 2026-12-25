@@ -212,7 +212,7 @@ const MSG_COLS: &str = "id, role, content, status, model, key_source, input_toke
 
 /// 一个话题里能看到的消息：话题自己的，加上同一助手的定时任务在这个话题期间发来的结果和提醒。
 /// 任务仍有各自的会话保存完整记录，这里只是合并显示，不复制数据。参数顺序见 `timeline_args`。
-const TIMELINE: &str = "(m.conversation_id = ? OR (m.kind IN ('result', 'notice') AND EXISTS (
+pub(crate) const TIMELINE: &str = "(m.conversation_id = ? OR (m.kind IN ('result', 'notice') AND EXISTS (
     SELECT 1 FROM conversations topic JOIN conversations tc ON tc.assistant_id = topic.assistant_id
     JOIN assistants a ON a.id = topic.assistant_id
     WHERE topic.id = ? AND topic.kind = 'chat' AND tc.id = m.conversation_id AND tc.kind = 'task'
@@ -222,7 +222,7 @@ const TIMELINE: &str = "(m.conversation_id = ? OR (m.kind IN ('result', 'notice'
         (SELECT MIN(n.created_at) FROM conversations n WHERE n.assistant_id = topic.assistant_id AND n.kind = 'chat' AND n.id > topic.id),
         topic.updated_at)))))";
 
-fn timeline_args(conv: i64) -> Vec<sea_orm::Value> {
+pub(crate) fn timeline_args(conv: i64) -> Vec<sea_orm::Value> {
     vec![conv.into(), conv.into()]
 }
 

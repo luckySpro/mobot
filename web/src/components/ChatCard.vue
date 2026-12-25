@@ -10,7 +10,7 @@ import type { Message } from '../api/types/Message'
 
 /** 助手提议的一件事：建定时任务、存技能、记住偏好、填凭证。用户点确认才生效。 */
 const p = defineProps<{ card: ChatCard; messageId: number; index: number }>()
-const emit = defineEmits<{ change: [Message]; stale: [] }>()
+const emit = defineEmits<{ change: [Message]; stale: []; replay: [{ name: string; description: string; body: string }] }>()
 const d = computed(() => p.card.data)
 const value = ref('')
 const acting = ref(false)
@@ -65,6 +65,7 @@ async function act(accept: boolean) {
       <p>{{ d.description }}</p>
       <p class="body" :class="{ open }" @click="open = !open">{{ d.body }}</p>
       <p v-for="w in d.warnings" :key="w" class="warn">{{ w }}</p>
+      <button v-if="card.state === 'pending'" type="button" class="link" @click="emit('replay', { name: d.name, description: d.description, body: d.body })"><Icon name="play" :size="16" />{{ tr('先回放测试，再决定存不存') }}</button>
     </template>
     <template v-else>
       <b>{{ d.name }}</b>
@@ -92,4 +93,5 @@ async function act(accept: boolean) {
 .end svg { color:var(--accent); }
 .g { flex:1; min-width:0; overflow-wrap:anywhere; }
 .end a { font-weight:600; text-decoration:none; flex:none; }
+.link { display:inline-flex; align-items:center; gap:6px; color:var(--accent); background:none; border:0; padding:4px 0; font:inherit; font-size:14px; cursor:pointer; }
 </style>

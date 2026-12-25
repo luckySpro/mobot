@@ -1,16 +1,69 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { logout, session, setTheme } from '../session'
 import { i18n, LANGS, setLang, t, tr, type Lang } from '../i18n'
-import { fmtTokens, loadUsage, store } from '../store'
+import { errText, fmtTokens, loadUsage, store } from '../store'
+import { toast } from '../session'
+import { post } from '../api'
+import { isDesktop } from '../desktop'
+import { disablePush, enablePush, needsHomeScreen, pushState, type PushState } from '../push'
+import type { PushInfo } from '../api/types/PushInfo'
 
 const router = useRouter()
 const isAdmin = computed(() => session.user?.role === 'admin')
 const u = computed(() => store.usage)
 const ratio = computed(() => (u.value && u.value.total_granted > 0 ? Math.max(0, Math.min(1, u.value.balance / u.value.total_granted)) : 0))
 onMounted(loadUsage)
+
+// ---- 通知 ----
+const push = ref<PushState | null>(null)
+const pushInfo = ref<PushInfo | null>(null)
+const pushBusy = ref(false)
+const desktop = isDesktop()
+async function loadPush() {
+  const r = await pushState()
+  push.value = r.state
+  pushInfo.value = r.info
+}
+onMounted(loadPush)
+const pushText = computed(() => {
+  if (desktop) return tr('桌面端用系统通知提醒你，托盘上显示待确认数')
+  switch (push.value) {
+    case 'on': return tr('这台设备会收到审批和结果通知')
+    case 'off': return tr('开启后，任务等你确认或有新结果时提醒你')
+    case 'denied': return tr('浏览器拒绝了通知，请在浏览器的网站设置里允许')
+    case 'disabled': return tr('管理员没有开启网页推送')
+    case 'unsupported': return needsHomeScreen() ? tr('iPhone 需要先用 Safari“添加到主屏幕”，再从主屏幕打开') : tr('这个浏览器不支持网页推送')
+    default: return ''
+  }
+})
+async function togglePush() {
+  pushBusy.value = true
+  try {
+    if (push.value === 'on') {
+      await disablePush()
+      toast(tr('已关闭这台设备的通知'))
+    } else if (pushInfo.value) {
+      await enablePush(pushInfo.value.public_key)
+      toast(tr('已开启通知'))
+    }
+  } catch (e) {
+    toast(e instanceof Error && e.message === 'denied' ? tr('没有得到通知权限') : errText(e, tr('开启失败')))
+  } finally {
+    pushBusy.value = false
+    loadPush()
+  }
+}
+async function testPush() {
+  try {
+    const r = await post<{ delivered: number }>('/push/test')
+    toast(r.delivered ? tr('已发送到 {0} 台设备', r.delivered) : tr('没有送达，请检查是否已开启通知'))
+  } catch (e) {
+    toast(errText(e))
+  }
+}
 
 const groups = computed(() => [
   { title: tr('助手的能力'), items: [
@@ -53,6 +106,13 @@ async function signOut() {
         <label class="ln"><Icon name="globe" :size="20" /><span>{{ t('language') }}</span>
           <select class="field" :value="i18n.lang" @change="setLang(($event.target as HTMLSelectElement).value as Lang)"><option v-for="l in LANGS" :key="l.id" :value="l.id">{{ l.label }}</option></select>
         </label>
+        <div class="ln"><Icon name="bell" :size="20" /><span>{{ tr('通知') }}<small class="sub">{{ pushText }}</small></span>
+          <template v-if="!desktop && (push === 'on' || push === 'off')">
+            <button v-if="push === 'on'" class="btn sec sm" @click="testPush">{{ tr('测试') }}</button>
+            <button class="btn sm" :class="push === 'on' ? 'sec' : 'pri'" :disabled="pushBusy" @click="togglePush">{{ push === 'on' ? tr('关闭') : tr('开启') }}</button>
+          </template>
+        </div>
+        <RouterLink :to="{ name: 'approvals' }" class="ln"><Icon name="check" :size="20" /><span>{{ tr('审批') }}</span><span v-if="store.pending" class="badge">{{ store.pending }}</span><Icon name="right" :size="18" /></RouterLink>
         <RouterLink :to="{ name: 'devices' }" class="ln"><Icon name="phone" :size="20" /><span>{{ t('devices') }}</span><Icon name="right" :size="18" /></RouterLink>
       </div>
       <template v-for="g in groups.slice(1)" :key="g.title">
@@ -81,5 +141,8 @@ a.ln:hover { background:var(--raise); }
 .ln > span { flex:1; min-width:0; }
 .ln svg { color:var(--text-3); }
 .ln .field { width:auto; }
+.ln .sub { display:block; font-size:12px; color:var(--text-3); }
+.ln > span.badge { flex:none; }
+.btn.sm { height:34px; padding:0 12px; font-size:13px; }
 .btn.out { width:100%; height:46px; margin-top:4px; }
 </style>

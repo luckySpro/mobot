@@ -7,7 +7,8 @@ import AssistantAvatar from '../components/AssistantAvatar.vue'
 import AssistantForm from '../components/AssistantForm.vue'
 import { get } from '../api'
 import { session, toast } from '../session'
-import { fmtTokens, loadAssistants, loadConvs, loadUsage, relTime, stateText, store, sysText } from '../store'
+import { fmtTokens, loadAssistants, loadConvs, loadPending, loadUsage, relTime, stateText, store, sysText } from '../store'
+import { isDesktop } from '../desktop'
 import { payLabel, t, tr } from '../i18n'
 import type { SearchHit } from '../api/types/SearchHit'
 
@@ -90,17 +91,25 @@ watch(() => route.path, endSearch)
 
 // 状态角标靠轮询更新；页面不可见时停下。
 let poll: number | undefined
+let pendingPoll: number | undefined
 function refresh() {
-  if (document.visibilityState === 'visible') loadAssistants().catch(() => {})
+  if (document.visibilityState === 'visible') {
+    loadAssistants().catch(() => {})
+    loadPending()
+  }
 }
 onMounted(() => {
   loadConvs().catch(() => toast(tr('加载失败')))
   loadUsage()
   poll = window.setInterval(refresh, 15_000)
+  loadPending()
+  // 桌面端窗口藏到托盘后也要更新角标、发通知。
+  if (isDesktop()) pendingPoll = window.setInterval(() => document.visibilityState !== 'visible' && loadPending(), 30_000)
   document.addEventListener('visibilitychange', refresh)
 })
 onUnmounted(() => {
   clearInterval(poll)
+  clearInterval(pendingPoll)
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', refresh)
 })
@@ -114,6 +123,7 @@ onUnmounted(() => {
         <h1 class="m">{{ tr('助手') }}</h1>
         <label class="search"><Icon name="search" :size="18" /><input ref="searchEl" v-model="q" type="search" :placeholder="tr('搜索助手、对话和结果')" :aria-label="tr('搜索助手、对话和结果')" @keydown.esc="endSearch"></label>
         <button class="round sm m find" :aria-label="t('search')" @click="openSearch"><Icon name="search" /></button>
+        <RouterLink v-if="store.pending" :to="{ name: 'approvals' }" class="round sm bell" :aria-label="tr('{0} 项等你确认', store.pending)"><Icon name="bell" /><span class="badge">{{ store.pending }}</span></RouterLink>
         <button class="round sm add" :aria-label="tr('新建助手')" @click="openForm"><Icon name="plus" /></button>
         <button class="cancel" @click="endSearch">{{ t('cancel') }}</button>
       </div>
@@ -171,6 +181,8 @@ onUnmounted(() => {
 .g { flex:1; min-width:0; }
 .top { display:flex; align-items:center; gap:4px; padding:calc(12px + var(--sat)) 12px 8px 16px; }
 .top h1 { flex:1; font-size:22px; font-weight:700; padding-left:8px; }
+.bell { position:relative; color:var(--accent); }
+.bell .badge { position:absolute; top:1px; right:1px; min-width:18px; height:18px; font-size:11px; padding:0 5px; }
 .me { font-weight:600; color:var(--text-2); text-decoration:none; }
 .search { flex:1; min-width:0; height:40px; border-radius:20px; background:var(--raise); display:none; align-items:center; gap:8px; padding:0 14px; color:var(--text-3); }
 .search input { flex:1; min-width:0; width:0; background:none; border:0; outline:none; color:var(--text); font-size:14px; appearance:none; }

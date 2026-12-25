@@ -606,6 +606,8 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
             enabled: false,
             use_web: t.use_web,
             notify_url: None,
+            confirm_web: None,
+            review_mode: None,
         },
     )
     .await;

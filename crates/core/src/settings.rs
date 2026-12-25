@@ -125,6 +125,8 @@ pub enum TextFormat {
     Semver,
     /// 空字符串或 `https://` 开头的地址。
     HttpsUrlOrEmpty,
+    /// 网页推送的联系方式：`mailto:` 邮箱或 `https://` 网址（VAPID 的 sub）。
+    PushContact,
 }
 
 #[derive(Debug, Clone)]
@@ -210,7 +212,19 @@ fn format_ok(f: TextFormat, s: &str) -> bool {
             s.is_empty()
                 || (s.starts_with("https://") && s.len() > 8 && !s.contains(char::is_whitespace))
         }
+        TextFormat::PushContact => push_contact_ok(s),
     }
+}
+
+/// VAPID 联系方式：推送服务会拒绝其他格式。
+pub fn push_contact_ok(s: &str) -> bool {
+    if s.contains(char::is_whitespace) {
+        return false;
+    }
+    if let Some(m) = s.strip_prefix("mailto:") {
+        return matches!(m.split_once('@'), Some((a, b)) if !a.is_empty() && b.contains('.'));
+    }
+    s.starts_with("https://") && s.len() > 8
 }
 
 /// 解析 `主.次.修订`，用于版本比较（0.10.0 > 0.9.0）。
@@ -631,6 +645,50 @@ pub static REGISTRY: &[SettingDef] = &[
         ),
     },
     SettingDef {
+        key: "runtime.approval_timeout_hours",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 1,
+            max: 720,
+            unit: Some("小时"),
+        },
+        default: "24",
+        label: t!(
+            "审批等待时长",
+            "審批等待時長",
+            "Approval timeout",
+            "承認の待ち時間"
+        ),
+        help: t!(
+            "任务停下来等你确认（联网、用凭证、审核结果）最多等多久；超时后这次运行作废，不会送达。",
+            "任務停下來等你確認（連網、用憑證、審核結果）最多等多久；逾時後這次執行作廢，不會送達。",
+            "How long a paused task waits for your decision (web access, credentials, result review). After that the run is dropped and nothing is delivered.",
+            "タスクが確認待ち（ネット接続・認証情報・結果確認）で待つ最大時間。過ぎると今回の実行は破棄され、配信されません。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.first_reviews",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 1,
+            max: 20,
+            unit: Some("次"),
+        },
+        default: "3",
+        label: t!(
+            "新任务先审核几次",
+            "新任務先審核幾次",
+            "Reviews for new tasks",
+            "新しいタスクの確認回数"
+        ),
+        help: t!(
+            "结果审核选“前几次”时，前这么多次结果要你看过才送达。",
+            "結果審核選「前幾次」時，前這麼多次結果要你看過才送達。",
+            "With review set to “first runs”, this many results wait for your OK before delivery.",
+            "結果確認を「最初の数回」にしたとき、この回数までは確認後に配信します。"
+        ),
+    },
+    SettingDef {
         key: "runtime.run_timeout_secs",
         category: Category::Runtime,
         kind: Kind::Integer {
@@ -911,6 +969,40 @@ pub static REGISTRY: &[SettingDef] = &[
     },
     // 通知
     SettingDef {
+        key: "notify.web_push",
+        category: Category::Notify,
+        kind: Kind::Bool,
+        default: "true",
+        label: t!("网页推送", "網頁推播", "Web push", "Web プッシュ"),
+        help: t!(
+            "开启后，用户可以在浏览器或桌面端接收审批和结果通知（手机上需把网页添加到主屏幕）。不需要任何开发者账号。",
+            "開啟後，使用者可以在瀏覽器或桌面端接收審批和結果通知（手機上需把網頁加到主畫面）。不需要任何開發者帳號。",
+            "Lets users get approval and result notifications in the browser or desktop app (on phones, add the site to the home screen first). No developer accounts needed.",
+            "ブラウザやデスクトップで承認・結果の通知を受け取れます（スマホではホーム画面に追加が必要）。開発者アカウントは不要です。"
+        ),
+    },
+    SettingDef {
+        key: "notify.push_subject",
+        category: Category::Notify,
+        kind: Kind::Text {
+            max_len: 200,
+            format: TextFormat::PushContact,
+        },
+        default: "\"mailto:473276@qq.com\"",
+        label: t!(
+            "推送联系方式",
+            "推播聯絡方式",
+            "Push contact",
+            "プッシュ連絡先"
+        ),
+        help: t!(
+            "推送服务出问题时联系谁，写 mailto: 邮箱或 https: 网址。",
+            "推播服務出問題時聯絡誰，寫 mailto: 信箱或 https: 網址。",
+            "Who push services contact about problems: a mailto: address or https: URL.",
+            "プッシュサービスからの連絡先。mailto: か https: で指定します。"
+        ),
+    },
+    SettingDef {
         key: "notify.im_webhook_url",
         category: Category::Notify,
         kind: Kind::Text {
@@ -1037,6 +1129,10 @@ mod tests {
         assert!(validate("client.min_version", &json!("1.0")).is_err());
         assert!(validate("notify.im_webhook_url", &json!("")).is_ok());
         assert!(validate("notify.im_webhook_url", &json!("http://x")).is_err());
+        assert!(validate("notify.push_subject", &json!("mailto:ops@example.com")).is_ok());
+        assert!(validate("notify.push_subject", &json!("https://example.com")).is_ok());
+        assert!(validate("notify.push_subject", &json!("ops@example.com")).is_err());
+        assert!(validate("notify.push_subject", &json!("mailto:nobody")).is_err());
         assert_eq!(
             validate("runtime.default_timezone", &json!("  UTC ")),
             Ok(json!("UTC"))

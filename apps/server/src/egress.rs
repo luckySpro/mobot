@@ -160,6 +160,10 @@ pub struct Fetcher {
     pub used_credential: AtomicBool,
     /// 本次替换进地址的明文，写访问记录前遮住。
     pub secrets: std::sync::Mutex<Vec<(String, String)>>,
+    /// 联网前要不要先问用户：none / credentials（要用凭证时）/ all（每次联网）。
+    pub confirm: String,
+    /// 用户已同意过，本次运行剩下的联网不再问。
+    pub approved: AtomicBool,
 }
 
 /// 百分号编码（RFC 3986 非保留字符之外都编码），用于把凭证放进地址。
@@ -244,6 +248,8 @@ impl Fetcher {
             cred_names: vec![],
             used_credential: AtomicBool::new(false),
             secrets: std::sync::Mutex::new(vec![]),
+            confirm: "none".into(),
+            approved: AtomicBool::new(false),
         }
     }
 
@@ -592,6 +598,31 @@ impl Tools for Fetcher {
             },
             parameters: json!({"type": "object", "properties": {"url": {"type": "string", "description": "完整的 http(s) 地址"}}, "required": ["url"]}),
         }]
+    }
+
+    fn gate<'a>(&'a self, name: &'a str, args: &'a Value) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if name != "fetch_url" || self.confirm == "none" || self.approved.load(Ordering::SeqCst)
+            {
+                return None;
+            }
+            let raw = args["url"].as_str().unwrap_or("").trim();
+            // 说明里不出现凭证明文：占位符原样显示，不替换。
+            let shown: String = raw.chars().take(300).collect();
+            if self.confirm == "all" {
+                return Some(format!("访问 {shown}"));
+            }
+            let names = placeholders(raw);
+            if self.inject_credentials && !names.is_empty() {
+                return Some(format!(
+                    "访问 {shown}，地址里要用凭证“{}”",
+                    names.join("”“")
+                ));
+            }
+            let host = reqwest::Url::parse(raw).ok()?.host_str()?.to_owned();
+            let c = self.credential_for(&host).await?;
+            Some(format!("访问 {shown}，会带上凭证“{}”", c.name))
+        })
     }
 
     fn call<'a>(&'a self, name: &'a str, args: &'a Value) -> BoxFuture<'a, String> {

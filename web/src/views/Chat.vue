@@ -5,6 +5,8 @@ import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import ChatCard from '../components/ChatCard.vue'
 import PublishForm from '../components/PublishForm.vue'
+import SkillDistill from '../components/SkillDistill.vue'
+import type { SkillDraftIn } from '../api/types/SkillDraftIn'
 import { del, get, post, streamPost, HttpError } from '../api'
 import { payLabel, tr } from '../i18n'
 import { session, toast } from '../session'
@@ -257,6 +259,10 @@ async function remove() {
 }
 
 onMounted(load)
+
+// 存成技能：从整段对话生成，或给对话里提议的技能做回放测试。
+const distill = ref<{ messageId: number | null; draft: SkillDraftIn | null; cardIndex?: number } | null>(null)
+const canDistill = computed(() => !notFound.value && conv.value?.kind !== 'task' && conv.value?.kind !== 'subscription' && msgs.value.some((m) => m.role === 'user'))
 </script>
 
 <template>
@@ -271,6 +277,7 @@ onMounted(load)
         <button class="round sm" :aria-label="tr('立即运行')" @click="runNow"><Icon name="play" :size="18" /></button>
         <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" :aria-label="tr('任务设置')"><Icon name="sliders" :size="18" /></RouterLink>
       </template>
+      <button v-if="canDistill" class="round sm" :aria-label="tr('存成技能')" :title="tr('存成技能')" @click="distill = { messageId: null, draft: null }"><Icon name="spark" :size="20" /></button>
       <template v-if="assistant">
         <button class="round sm" :aria-label="tr('开始新话题')" :title="tr('开始新话题')" :disabled="busy" @click="emit('newTopic')"><Icon name="plus" :size="20" /></button>
         <RouterLink :to="{ name: 'assistant-info', params: { id: assistant.id } }" class="round sm infob" :aria-label="tr('助手资料')"><Icon name="more" /></RouterLink>
@@ -302,7 +309,7 @@ onMounted(load)
                   </component>
                   <div v-if="m.content" class="txt md" v-html="renderMarkdown(m.content)" />
                   <span v-if="m.status === 'streaming'" class="typing" role="status" :aria-label="tr('正在回复')"><i /><i /><i /></span>
-                  <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" @stale="refresh" />
+                  <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" @stale="refresh" @replay="(dr) => (distill = { messageId: m.id, draft: dr, cardIndex: i })" />
                 </template>
                 <div v-if="meta(m)" class="meta">{{ meta(m) }}<button v-if="shareable(m)" class="shr" @click="shareSrc = shareable(m)"><Icon name="share" :size="14" />{{ tr('分享') }}</button></div>
               </div>
@@ -330,6 +337,7 @@ onMounted(load)
       <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余 {0} token，', fmtTokens(store.usage.balance)) }}<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>
     <PublishForm v-if="shareSrc" :key="shareSrc.id" :source="shareSrc" @close="shareSrc = null" @done="shareSrc = null" />
+    <SkillDistill v-if="distill" :conversation-id="id" :message-id="distill.messageId" :draft="distill.draft" :card-index="distill.cardIndex ?? null" @card="replace" @close="distill = null" />
   </div>
 </template>
 

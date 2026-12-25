@@ -1,0 +1,238 @@
+name: Release
+
+# 手动发布：填版本号（必须和代码里的版本一致），选择是否强制升级、是否直接公开。
+# 先建草稿 Release，各平台构建后按 release ID 上传，最后由汇总作业一次生成 latest.json 与签名的 policy.json。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号，如 0.2.0（不带 v）
+        required: true
+      force:
+        description: 强制升级（把最低版本设为本次版本）
+        type: boolean
+        default: false
+      publish:
+        description: 全部成功后直接公开（不勾选则保留草稿，验收后手动公开）
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  V: ${{ inputs.version }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: 核对版本并建草稿
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 四处版本号必须一致
+        run: |
+          set -euo pipefail
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "版本号格式不对：$V"; exit 1; }
+          server=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          desktop=$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/Cargo.toml | head -1)
+          conf=$(jq -r .version apps/desktop/tauri.conf.json)
+          pkg=$(jq -r .version apps/desktop/package.json)
+          echo "服务端 $server / 桌面端 $desktop / tauri.conf $conf / package.json $pkg"
+          for x in "$server" "$desktop" "$conf" "$pkg"; do [ "$x" = "$V" ] || { echo "代码里的版本和输入的 $V 不一致，先提交版本号再发布"; exit 1; }; done
+      - name: 建草稿（同版本已公开则拒绝）
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          existing=$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq ".[] | select(.tag_name == \"v$V\") | \"\(.id) \(.draft)\"" | head -1)
+          if [ -n "$existing" ]; then
+            read -r id draft <<<"$existing"
+            [ "$draft" = "true" ] || { echo "v$V 已经公开，不能覆盖；请发布新版本"; exit 1; }
+            gh api -X PATCH "repos/${{ github.repository }}/releases/$id" -f target_commitish="$GITHUB_SHA" >/dev/null
+          else
+            id=$(gh api -X POST "repos/${{ github.repository }}/releases" -f tag_name="v$V" -f target_commitish="$GITHUB_SHA" \
+                 -f name="mobot $V" -F draft=true -f body="mobot $V" --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  server:
+    name: 服务端二进制（Linux x64）
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build --locked --release -p mobot-server
+      - name: 打包并上传
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out && cp target/release/mobot out/ && cp -r deploy out/
+          tar -C out -czf "mobot-server_${V}_linux-x64.tar.gz" mobot deploy
+          python3 scripts/release-assets.py upload ${{ needs.prepare.outputs.release_id }} "mobot-server_${V}_linux-x64.tar.gz"
+
+  desktop:
+    name: 桌面端 ${{ matrix.name }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS Apple 芯片, os: macos-14, target: aarch64-apple-darwin, platform: darwin-aarch64, bundles: "app,dmg" }
+          - { name: macOS Intel, os: macos-14, target: x86_64-apple-darwin, platform: darwin-x86_64, bundles: "app,dmg" }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, platform: windows-x86_64, bundles: "nsis" }
+          - { name: Linux x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, platform: linux-x86_64, bundles: "appimage,deb" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install; rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+          key: ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: 有升级签名密钥时打包升级包
+        id: signing
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          if [ -n "$KEY" ] && [ -n "$PUBKEY" ]; then
+            jq --arg k "$PUBKEY" '.plugins.updater.pubkey = $k' tauri.updater.conf.json > updater.ci.json
+            echo "args=--config updater.ci.json" >> "$GITHUB_OUTPUT"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::没有设置 TAURI_SIGNING_PRIVATE_KEY（secret）和 TAURI_UPDATER_PUBKEY（variable），这次的安装包不带应用内升级能力"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 构建
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ steps.signing.outputs.args }}
+      - name: 整理并上传附件
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          B=target/${{ matrix.target }}/release/bundle
+          mkdir -p ../../dist frag
+          arch=${{ matrix.target }}; arch=${arch%%-*}
+          case "${{ matrix.platform }}" in
+            darwin-*)
+              cp "$B"/dmg/*.dmg ../../dist/
+              if [ "${{ steps.signing.outputs.enabled }}" = true ]; then
+                cp "$B/macos/mobot.app.tar.gz" "../../dist/mobot_${V}_${arch}.app.tar.gz"
+                cp "$B/macos/mobot.app.tar.gz.sig" "../../dist/mobot_${V}_${arch}.app.tar.gz.sig"
+                pkg="../../dist/mobot_${V}_${arch}.app.tar.gz"
+              fi ;;
+            windows-*)
+              cp "$B"/nsis/*-setup.exe ../../dist/
+              [ "${{ steps.signing.outputs.enabled }}" = true ] && cp "$B"/nsis/*-setup.exe.sig ../../dist/ && pkg=$(ls ../../dist/*-setup.exe)
+              ;;
+            linux-*)
+              cp "$B"/appimage/*.AppImage "$B"/deb/*.deb ../../dist/
+              [ "${{ steps.signing.outputs.enabled }}" = true ] && cp "$B"/appimage/*.AppImage.sig ../../dist/ && pkg=$(ls ../../dist/*.AppImage)
+              ;;
+          esac
+          if [ -n "${pkg:-}" ]; then
+            python3 ../../scripts/release-assets.py fragment ${{ matrix.platform }} "$pkg" "$pkg.sig" frag/${{ matrix.platform }}.json
+          fi
+          (cd ../../dist && sha256sum * > "SHA256SUMS-${{ matrix.platform }}.txt" 2>/dev/null || shasum -a 256 * > "SHA256SUMS-${{ matrix.platform }}.txt")
+          python3 ../../scripts/release-assets.py upload ${{ needs.prepare.outputs.release_id }} ../../dist/*
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.enabled == 'true'
+        with:
+          name: frag-${{ matrix.platform }}
+          path: apps/desktop/frag/*.json
+
+  catalog:
+    name: 升级目录与强制策略
+    needs: [prepare, server, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 和各平台构建用同一个判断：私钥和公钥都设了才算开启升级签名，这时各平台都会上传片段。
+      - name: 是否有升级签名
+        id: signing
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: echo "enabled=$([ -n "$KEY" ] && [ -n "$PUBKEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.signing.outputs.enabled == 'true'
+        with:
+          pattern: frag-*
+          merge-multiple: true
+          path: frag
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 生成并签名
+        id: cat
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.signing.outputs.enabled }}" != true ]; then
+            echo "::warning::没有升级签名，跳过 latest.json 与 policy.json；已安装的客户端不会收到这个版本的升级提示"
+            exit 0
+          fi
+          # 有签名时四个平台的片段一个都不能少，否则停下，别发出缺平台的升级目录。
+          for p in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
+            test -s "frag/$p.json" || { echo "::error::缺少 $p 的升级片段"; exit 1; }
+          done
+          if [ "${{ inputs.force }}" = true ]; then
+            min="$V"
+          else
+            # 最低版本只升不降：取仓库里的 update-policy.json 和上一个公开版本的 policy.json 中较大的，
+            # 这样强制过一次之后，后面的普通发布不会把最低版本降回去。
+            base=$(jq -r .minimum update-policy.json)
+            prev=$(curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/policy.json" 2>/dev/null | jq -r '.minimum // empty' 2>/dev/null || true)
+            min=$(printf '%s\n' "$base" "$prev" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          echo "最低版本：$min"
+          python3 scripts/release-assets.py catalog "$V" frag "$min" out
+          (cd apps/desktop && npx -y @tauri-apps/cli@2.13.1 signer sign ../../out/policy.json)
+          test -s out/policy.json.sig
+          python3 scripts/release-assets.py upload ${{ needs.prepare.outputs.release_id }} out/latest.json out/policy.json out/policy.json.sig
+      - name: 公开
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PATCH "repos/${{ github.repository }}/releases/${{ needs.prepare.outputs.release_id }}" -F draft=false -F make_latest=true >/dev/null && echo "已公开 v$V"
