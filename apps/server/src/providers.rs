@@ -391,7 +391,6 @@ pub async fn probe(state: &AppState, target: &Target) -> api::ProbeResult {
         &turns,
         16,
         Duration::from_secs(timeout as u64),
-        |_| {},
     )
     .await;
     let latency_ms = started.elapsed().as_millis() as u64;

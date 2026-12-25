@@ -191,7 +191,7 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('设置中心') }}</div><div class="s">{{ tr('所有业务配置在这里改，保存后立即生效') }}</div></div>
       <button class="round sm" :title="tr('导出配置')" :aria-label="tr('导出配置')" @click="exportAll"><Icon name="download" /></button>
       <button class="round sm" :title="tr('导入配置')" :aria-label="tr('导入配置')" @click="fileInput?.click()"><Icon name="upload" /></button>

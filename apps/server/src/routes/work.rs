@@ -2,7 +2,7 @@
 
 use crate::auth::{AdminUser, CurrentUser};
 use crate::error::AppResult;
-use crate::{AppState, egress, quota, shares, skills, tasks};
+use crate::{AppState, egress, posts, quota, shares, skills, tasks};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -62,6 +62,7 @@ pub async fn run_task(
 #[derive(Deserialize)]
 pub struct RunsQuery {
     task_id: Option<i64>,
+    assistant_id: Option<i64>,
     limit: Option<i64>,
 }
 
@@ -71,12 +72,105 @@ pub async fn list_runs(
     Query(q): Query<RunsQuery>,
 ) -> AppResult<Json<Vec<api::Run>>> {
     Ok(Json(
-        tasks::runs(&s, &u, q.task_id, q.limit.unwrap_or(100)).await?,
+        tasks::runs(&s, &u, q.task_id, q.assistant_id, q.limit.unwrap_or(100)).await?,
     ))
 }
 
-pub async fn discover(State(s): S, u: CurrentUser) -> AppResult<Json<api::DiscoverPage>> {
-    Ok(Json(shares::discover(&s, &u).await?))
+#[derive(Deserialize)]
+pub struct DiscoverQuery {
+    #[serde(default)]
+    q: String,
+}
+
+pub async fn discover(
+    State(s): S,
+    u: CurrentUser,
+    Query(q): Query<DiscoverQuery>,
+) -> AppResult<Json<api::DiscoverPage>> {
+    let q: String = q.q.trim().chars().take(100).collect();
+    Ok(Json(shares::discover(&s, &u, &q).await?))
+}
+
+pub async fn get_share(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Share>> {
+    Ok(Json(shares::detail(&s, &u, id).await?))
+}
+
+pub async fn accept_share(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::SubscribeInput>,
+) -> AppResult<Json<api::Share>> {
+    Ok(Json(shares::accept(&s, &u, id, &i).await?))
+}
+
+pub async fn draft_post(
+    State(s): S,
+    u: CurrentUser,
+    Json(i): Json<api::PostSource>,
+) -> AppResult<Json<api::PostDraft>> {
+    Ok(Json(posts::draft(&s, &u, i).await?))
+}
+
+pub async fn publish_post(
+    State(s): S,
+    u: CurrentUser,
+    Json(i): Json<api::PostInput>,
+) -> AppResult<(StatusCode, Json<api::Post>)> {
+    Ok((StatusCode::CREATED, Json(posts::publish(&s, &u, &i).await?)))
+}
+
+pub async fn get_post(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<api::Post>> {
+    Ok(Json(posts::get(&s, &u, id).await?))
+}
+
+pub async fn update_post(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::PostInput>,
+) -> AppResult<Json<api::Post>> {
+    Ok(Json(posts::update(&s, &u, id, &i).await?))
+}
+
+pub async fn remove_post(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    posts::remove(&s, &u, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn save_post(State(s): S, u: CurrentUser, Path(id): Path<i64>) -> AppResult<StatusCode> {
+    posts::save(&s, &u, id, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unsave_post(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<StatusCode> {
+    posts::save(&s, &u, id, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn admin_post(
+    State(s): S,
+    AdminUser(a): AdminUser,
+    Path(id): Path<i64>,
+    Json(i): Json<api::EnabledInput>,
+) -> AppResult<Json<api::Post>> {
+    Ok(Json(posts::admin_enable(&s, &a, id, i.enabled).await?))
 }
 
 pub async fn publish(
@@ -108,10 +202,12 @@ pub async fn subscribe(
     State(s): S,
     u: CurrentUser,
     Path(id): Path<i64>,
+    body: Option<Json<api::SubscribeInput>>,
 ) -> AppResult<(StatusCode, Json<api::Conversation>)> {
+    let i = body.map(|Json(i)| i).unwrap_or_default();
     Ok((
         StatusCode::CREATED,
-        Json(shares::subscribe(&s, &u, id).await?),
+        Json(shares::subscribe(&s, &u, id, &i).await?),
     ))
 }
 
@@ -283,4 +379,13 @@ pub async fn delete_policy(
 
 pub async fn sandbox_check(State(s): S, _a: AdminUser) -> AppResult<Json<api::SandboxCheck>> {
     Ok(Json(crate::sandbox::check(&s).await))
+}
+
+/// 开启小墨的每日摘要。
+pub async fn enable_digest(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Json(r): Json<api::DigestRequest>,
+) -> AppResult<Json<api::Task>> {
+    Ok(Json(crate::digest::enable(&s, &u, r.timezone).await?))
 }

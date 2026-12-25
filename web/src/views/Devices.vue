@@ -33,7 +33,7 @@ onMounted(load)
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('我的设备') }}</div><div class="s">{{ tr('登录过的设备，不认识的可以直接移除') }}</div></div>
     </div>
     <div class="pbody"><div class="in">

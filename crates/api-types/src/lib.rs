@@ -295,7 +295,9 @@ pub struct OwnKeyInput {
 pub struct Conversation {
     #[ts(type = "number")]
     pub id: i64,
-    pub assistant: String,
+    /// 所属助手；订阅会话不属于任何助手。
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: String,
     pub last_message: Option<String>,
     pub updated_at: String,
@@ -314,8 +316,69 @@ pub struct Conversation {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CreateConversationRequest {
-    pub assistant: Option<String>,
+    /// 不填用默认助手。
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AssistantState {
+    Idle,
+    /// 正在回复或运行任务。
+    Working,
+    /// 有启用中的任务最近一次运行失败。
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Assistant {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub avatar: String,
+    /// 职责说明，写进系统提示。
+    pub duty: String,
+    /// 默认助手，不能删除。
+    pub is_primary: bool,
+    /// 当前话题；还没聊过时为空。
+    #[ts(type = "number | null")]
+    pub conversation_id: Option<i64>,
+    pub last_message: Option<String>,
+    pub updated_at: String,
+    pub state: AssistantState,
+    /// 正在运行或失败的任务名。
+    pub state_task: Option<String>,
+    #[ts(type = "number")]
+    pub task_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AssistantInput {
+    pub name: String,
+    pub avatar: String,
+    pub duty: String,
+}
+
+/// 搜索命中：对话给 conversation_id，运行结果给 task_id 和 run_id。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchHit {
+    #[ts(type = "number | null")]
+    pub conversation_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub task_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub run_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
+    pub title: String,
+    pub snippet: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -365,12 +428,117 @@ pub struct Message {
     pub kind: String,
     #[ts(type = "number | null")]
     pub run_id: Option<i64>,
+    /// 定时结果所属的任务名。
+    pub task_title: Option<String>,
+    /// 等用户确认的事：建定时任务、存技能、填凭证。
+    pub cards: Vec<ChatCard>,
+    /// 回答过程中访问过的网页。
+    pub steps: Vec<ChatStep>,
+    /// 用户中途停下了这条回答。
+    pub stopped: bool,
+}
+
+/// 助手在对话里提议的一件事，用户点确认才生效。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatCard {
+    pub state: CardState,
+    /// 确认后建好的任务或技能的 id。
+    #[ts(type = "number | null")]
+    pub result_id: Option<i64>,
+    pub data: CardData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CardState {
+    Pending,
+    Done,
+    Dismissed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum CardData {
+    Task {
+        title: String,
+        prompt: String,
+        schedule: ScheduleSpec,
+        schedule_text: String,
+        timezone: String,
+        use_web: bool,
+        /// 刚在对话里试做过时，按那次用量估计每次要多少 token。
+        #[ts(type = "number | null")]
+        tokens: Option<i64>,
+    },
+    /// 让助手长期记住的一件事。
+    Memory { content: String },
+    Skill {
+        name: String,
+        description: String,
+        body: String,
+        warnings: Vec<String>,
+    },
+    /// 值由用户在卡片里填写，直接加密保存，不进入对话。
+    Credential {
+        name: String,
+        domain: String,
+        header_name: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ChatStep {
+    pub url: String,
+    pub ok: bool,
+}
+
+/// 助手记住的一件事，每次对话和运行任务都会带上。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Memory {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub content: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MemoryInput {
+    pub content: String,
+}
+
+/// 开启每日摘要。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DigestRequest {
+    /// 浏览器所在时区；不填用默认时区。
+    #[serde(default)]
+    pub timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CardAction {
+    /// false 表示不用了。
+    pub accept: bool,
+    /// 凭证卡片填写的值。
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SendMessageRequest {
     pub content: String,
+    /// 浏览器所在时区，用来理解“明早九点”；不填用设置里的默认时区。
+    #[serde(default)]
+    pub timezone: Option<String>,
 }
 
 /// 发送消息后的 SSE 事件，`event:` 名即 `type`。
@@ -388,6 +556,10 @@ pub enum ChatEvent {
     },
     Delta {
         text: String,
+    },
+    /// 访问了一个网页。
+    Step {
+        step: ChatStep,
     },
     Done {
         message: Message,
@@ -409,6 +581,10 @@ pub enum LedgerKind {
     Topup,
     Redeem,
     Adjust,
+    /// 付费订阅支出。
+    Purchase,
+    /// 付费订阅收入。
+    Earn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -513,7 +689,7 @@ pub struct UserQuota {
 // ---------- 1.2–1.4：定时任务、共享能力、凭证、技能 ----------
 
 /// 定时规则，与 mobot_core::schedule::Schedule 的 JSON 形状一致。
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleSpec {
@@ -529,8 +705,12 @@ pub enum ScheduleSpec {
 pub struct Task {
     #[ts(type = "number")]
     pub id: i64,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     #[ts(type = "number")]
     pub conversation_id: i64,
+    /// normal 普通任务 / digest 每日摘要
+    pub kind: String,
     pub title: String,
     pub prompt: String,
     #[ts(type = "number | null")]
@@ -553,6 +733,10 @@ pub struct Task {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TaskInput {
+    /// 新建时不填用默认助手；修改时不填保持不变。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub title: String,
     pub prompt: String,
     #[ts(type = "number | null")]
@@ -582,6 +766,8 @@ pub struct Run {
     #[ts(type = "number")]
     pub task_id: i64,
     pub task_title: String,
+    #[ts(type = "number | null")]
+    pub assistant_id: Option<i64>,
     pub trigger: String,
     pub status: String,
     #[ts(type = "number")]
@@ -627,10 +813,21 @@ pub struct Share {
     #[ts(type = "number")]
     pub task_id: i64,
     pub owner: String,
+    #[ts(type = "number")]
+    pub owner_id: i64,
     pub mine: bool,
     pub title: String,
     pub description: String,
     pub category: String,
+    /// 付费订阅每次更新的价格（token）；`pay_mode` 为 `paid` 时才收。
+    #[ts(type = "number")]
+    pub price: i64,
+    /// 是否允许别人复制；复制会拿到完整提示词和技能。
+    pub allow_copy: bool,
+    /// 已订阅，但价格或更新频率变了，要重新确认才继续收到。
+    pub needs_accept: bool,
+    /// 最近一次更新的样例，只在详情里给；付费的只给开头。
+    pub sample: Option<String>,
     /// 实际生效的出钱方式（单独设置优先，否则全局默认）。
     pub pay_mode: String,
     /// 管理员是否单独设置过。
@@ -655,6 +852,102 @@ pub struct ShareInput {
     pub title: String,
     pub description: String,
     pub category: String,
+    /// 每次更新的价格（token），0 表示不单独收费。
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub price: i64,
+    #[serde(default)]
+    pub allow_copy: bool,
+}
+
+/// 订阅或重新确认时，带上界面上显示的价格和更新频率：中途变了就不会按没见过的条件扣。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SubscribeInput {
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub price: i64,
+    /// `Share.schedule_text` 原样带回。
+    #[serde(default)]
+    pub schedule_text: String,
+}
+
+/// 作品的来源：某次运行结果，或对话里的一条回答。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(tag = "source", rename_all = "snake_case")]
+#[ts(export)]
+pub enum PostSource {
+    Run {
+        #[ts(type = "number")]
+        id: i64,
+    },
+    Message {
+        #[ts(type = "number")]
+        id: i64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PostDraft {
+    pub title: String,
+    pub content: String,
+    /// 用过的私人内容：`memory`、`credential`，逗号分隔；空串没用到，null 是旧内容、没有记录。
+    pub private_use: Option<String>,
+    pub categories: Vec<String>,
+    /// 已经发布过时，是哪个作品。
+    #[ts(type = "number | null")]
+    pub post_id: Option<i64>,
+    /// 来自还没分享的定时任务，可以同时开放订阅。
+    pub can_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PostInput {
+    /// 发布时必填，修改时忽略。
+    pub source: Option<PostSource>,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub content: String,
+    #[serde(default)]
+    pub confirm_private: bool,
+    #[serde(default)]
+    pub open_subscription: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Post {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub owner: String,
+    #[ts(type = "number")]
+    pub owner_id: i64,
+    pub mine: bool,
+    /// `run` 或 `message`。
+    pub source: String,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    /// 列表里只有开头一段，详情里是全文。
+    pub content: String,
+    pub enabled: bool,
+    #[ts(type = "number")]
+    pub saves: i64,
+    pub saved: bool,
+    /// 同一个任务正开放订阅时，对应的分享。
+    #[ts(type = "number | null")]
+    pub share_id: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnabledInput {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -672,6 +965,13 @@ pub struct DiscoverPage {
     pub categories: Vec<String>,
     pub default_pay_mode: String,
     pub items: Vec<Share>,
+    pub posts: Vec<Post>,
+    /// 付费订阅是否开放，以及单次最高价、平台抽成百分比。
+    pub paid_enabled: bool,
+    #[ts(type = "number")]
+    pub price_max: i64,
+    #[ts(type = "number")]
+    pub fee_percent: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

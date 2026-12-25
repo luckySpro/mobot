@@ -95,6 +95,7 @@ const D: Record<string, [string, string, string, string]> = {
   pay_split: ['订阅者平摊', '訂閱者平攤', 'Split by subscribers', '購読者で分担'],
   pay_owner: ['分享者承担', '分享者承擔', 'Paid by sharer', '共有者が負担'],
   pay_platform: ['平台承担', '平台承擔', 'Paid by platform', 'プラットフォーム負担'],
+  pay_paid: ['付费订阅', '付費訂閱', 'Paid subscription', '有料購読'],
   update_ready: ['有新版本，点此刷新', '有新版本，點此重新整理', 'New version available — tap to reload', '新しいバージョンがあります。タップして再読み込み'],
   update_required: ['当前页面版本过旧，需要刷新后才能继续使用', '目前頁面版本過舊，需要重新整理後才能繼續使用', 'This page is out of date and must be reloaded', 'このページは古いため、再読み込みが必要です'],
   reload: ['立即刷新', '立即重新整理', 'Reload now', '今すぐ再読み込み'],

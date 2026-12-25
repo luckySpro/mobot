@@ -113,7 +113,7 @@ async function runTrial(id: number) {
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="t('back')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="t('back')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ t('skills') }}</div><div class="s">{{ tr('导入 SKILL.md，在对话里输入“/技能名”或在定时任务里选用') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
@@ -139,7 +139,7 @@ async function runTrial(id: number) {
             <span class="cls" :class="'c' + s.class">{{ s.class }}</span>
             <div class="l">
               <div class="k">/{{ s.name }} <span class="tag">{{ classText[s.class] }}</span></div>
-              <div class="d">{{ s.description || tr('没有简介') }} · {{ s.source === 'git' ? 'GitHub' : s.source === 'zip' ? 'zip' : tr('粘贴') }} · {{ relTime(s.updated_at) }}</div>
+              <div class="d">{{ s.description || tr('没有简介') }} · {{ s.source === 'git' ? 'GitHub' : s.source === 'zip' ? 'zip' : s.source === 'chat' ? tr('来自对话') : tr('粘贴') }} · {{ relTime(s.updated_at) }}</div>
             </div>
             <div class="ib"><button class="round sm" :class="{ on: trialFor === s.id }" :aria-label="tr('试运行')" @click="openTrial(s)"><Icon name="play" :size="18" /></button>
             <button class="round sm" :aria-label="tr('编辑')" @click="edit(s)"><Icon name="edit" :size="18" /></button>

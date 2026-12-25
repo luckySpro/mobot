@@ -1,12 +1,17 @@
 //! mobot 服务：Axum 路由、认证、多用户与设置中心。
 
+pub mod assistants;
 pub mod auth;
 pub mod chat;
+pub mod chat_tools;
 pub mod crypto;
+pub mod digest;
 pub mod egress;
 pub mod error;
 pub mod llm;
+pub mod memory;
 pub mod notify;
+pub mod posts;
 pub mod providers;
 pub mod quota;
 pub mod routes;
@@ -35,6 +40,8 @@ pub struct AppState {
     pub crypto: Arc<crypto::Crypto>,
     pub login_guard: Arc<auth::LoginGuard>,
     pub http: reqwest::Client,
+    /// 正在生成的回答，按会话登记，用来停下和避免同一会话并发生成。
+    pub replies: chat::Replies,
     /// 同时执行的定时运行数上限。
     pub run_slots: Arc<tokio::sync::Semaphore>,
     /// 调度器心跳（Unix 秒），0 表示还没跑过。
@@ -52,6 +59,7 @@ impl AppState {
             crypto: Arc::new(crypto),
             login_guard: Arc::new(auth::LoginGuard::default()),
             http: llm::client(),
+            replies: chat::Replies::default(),
             run_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             last_tick: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             last_alert: Arc::new(std::sync::atomic::AtomicI64::new(0)),

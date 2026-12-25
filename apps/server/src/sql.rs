@@ -61,6 +61,15 @@ pub async fn scalar<C: ConnectionTrait>(
     Ok(one::<V, _>(c, sql, values).await?.map(|r| r.v).unwrap_or(0))
 }
 
+/// 包含匹配用的 LIKE 参数，配合 `ESCAPE '\\'`。
+pub fn like(q: &str) -> String {
+    let e = q
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{e}%")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

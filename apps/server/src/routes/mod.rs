@@ -13,7 +13,7 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -46,12 +46,33 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/admin/settings/export", get(admin::export_settings))
         .route("/admin/settings/import", put(admin::import_settings))
+        .route(
+            "/assistants",
+            get(chat::assistants).post(chat::create_assistant),
+        )
+        .route(
+            "/assistants/{id}",
+            put(chat::update_assistant).delete(chat::delete_assistant),
+        )
+        .route("/assistants/{id}/open", post(chat::open_assistant))
+        .route(
+            "/assistants/{id}/memories",
+            get(chat::memories).post(chat::add_memory),
+        )
+        .route(
+            "/memories/{id}",
+            put(chat::update_memory).delete(chat::delete_memory),
+        )
+        .route("/me/digest", post(work::enable_digest))
+        .route("/search", get(chat::search))
         .route("/conversations", get(chat::list).post(chat::create))
-        .route("/conversations/{id}", delete(chat::delete))
+        .route("/conversations/{id}", get(chat::get).delete(chat::delete))
         .route(
             "/conversations/{id}/messages",
             get(chat::messages).post(chat::send),
         )
+        .route("/conversations/{id}/stop", post(chat::stop))
+        .route("/messages/{id}/cards/{index}", post(chat::card))
         .route("/me/usage", get(chat::usage))
         .route("/me/redeem", post(chat::redeem))
         .route(
@@ -95,10 +116,26 @@ pub fn app(state: AppState) -> Router {
         .route("/shares", post(work::publish))
         .route(
             "/shares/{id}",
-            put(work::update_share).delete(work::unpublish),
+            get(work::get_share)
+                .put(work::update_share)
+                .delete(work::unpublish),
         )
         .route("/shares/{id}/subscribe", post(work::subscribe))
         .route("/shares/{id}/copy", post(work::copy_share))
+        .route("/shares/{id}/accept", post(work::accept_share))
+        .route("/posts", post(work::publish_post))
+        .route("/posts/draft", post(work::draft_post))
+        .route(
+            "/posts/{id}",
+            get(work::get_post)
+                .put(work::update_post)
+                .delete(work::remove_post),
+        )
+        .route(
+            "/posts/{id}/save",
+            post(work::save_post).delete(work::unsave_post),
+        )
+        .route("/admin/posts/{id}", put(work::admin_post))
         .route("/admin/shares/{id}", put(work::admin_share))
         .route("/skills", get(work::list_skills).post(work::import_skill))
         .route(

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { tr } from '../i18n'
 import { onMounted, reactive, ref } from 'vue'
+import SegNav from '../components/SegNav.vue'
 import Icon from '../components/Icon.vue'
 import { get, post, HttpError } from '../api'
 import { fmtTime, toast } from '../session'
@@ -48,10 +49,11 @@ onMounted(() => load().catch(() => toast(tr('加载失败'))))
 <template>
   <div class="page">
     <div class="chead">
-      <RouterLink :to="{ name: 'home' }" class="round sm back" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
+      <RouterLink :to="{ name: 'me' }" class="round sm" :aria-label="tr('返回')"><Icon name="back" /></RouterLink>
       <div class="t"><div class="n">{{ tr('兑换码') }}</div><div class="s">{{ tr('生成后发给用户，在“用量与充值”里兑换成额度') }}</div></div>
     </div>
     <div class="pbody"><div class="in">
+      <SegNav :items="[{ name: 'users', label: tr('用户') }, { name: 'codes', label: tr('兑换码') }]" />
       <form class="group pad" @submit.prevent="create">
         <div class="grid4">
           <label>{{ tr('数量') }}<input v-model="form.count" class="field" inputmode="numeric"></label>

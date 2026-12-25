@@ -527,6 +527,68 @@ pub static REGISTRY: &[SettingDef] = &[
         ),
     },
     SettingDef {
+        key: "runtime.share_paid_enabled",
+        category: Category::Runtime,
+        kind: Kind::Bool,
+        default: "false",
+        label: t!(
+            "token 付费订阅",
+            "token 付費訂閱",
+            "Token-priced subscriptions",
+            "token での有料購読"
+        ),
+        help: t!(
+            "打开后，分享者可以给订阅定价，订阅者每次更新付 token，收入归分享者。关闭时已定的价格保留但不收费，按默认出钱方式处理。",
+            "開啟後，分享者可以替訂閱定價，訂閱者每次更新付 token，收入歸分享者。關閉時已定的價格保留但不收費，按預設出錢方式處理。",
+            "Lets sharers price a subscription in tokens per update; the income goes to the sharer. When off, prices are kept but not charged and the default payer applies.",
+            "共有者が更新ごとの token 価格を設定でき、収入は共有者に入ります。オフの間は価格を保持したまま課金せず、既定の負担方式で処理します。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.share_price_max",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 1,
+            max: 1_000_000_000,
+            unit: Some("token"),
+        },
+        default: "100000",
+        label: t!(
+            "付费订阅单次最高价",
+            "付費訂閱單次最高價",
+            "Highest price per update",
+            "1 回あたりの上限価格"
+        ),
+        help: t!(
+            "分享者给每次更新定价的上限。",
+            "分享者替每次更新定價的上限。",
+            "The most a sharer can charge per update.",
+            "共有者が更新 1 回に設定できる上限です。"
+        ),
+    },
+    SettingDef {
+        key: "runtime.share_fee_percent",
+        category: Category::Runtime,
+        kind: Kind::Integer {
+            min: 0,
+            max: 100,
+            unit: Some("%"),
+        },
+        default: "0",
+        label: t!(
+            "付费订阅平台抽成",
+            "付費訂閱平台抽成",
+            "Platform fee on paid subscriptions",
+            "有料購読の手数料"
+        ),
+        help: t!(
+            "从分享者的订阅收入里扣掉的比例，0 表示全部归分享者。",
+            "從分享者的訂閱收入裡扣掉的比例，0 表示全部歸分享者。",
+            "Share of subscription income kept by the platform. 0 gives everything to the sharer.",
+            "購読収入から差し引く割合。0 なら全額が共有者に入ります。"
+        ),
+    },
+    SettingDef {
         key: "runtime.share_categories",
         category: Category::Runtime,
         kind: Kind::Text {

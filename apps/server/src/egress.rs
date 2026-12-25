@@ -11,7 +11,7 @@ use mobot_api_types as api;
 use sea_orm::FromQueryResult;
 use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
@@ -156,6 +156,8 @@ pub struct Fetcher {
     pub deduct: bool,
     /// 可在地址里引用的凭证名（只给名字，不给值）。
     pub cred_names: Vec<String>,
+    /// 是否真的用过私人凭证，发布结果时据此提醒。
+    pub used_credential: AtomicBool,
     /// 本次替换进地址的明文，写访问记录前遮住。
     pub secrets: std::sync::Mutex<Vec<(String, String)>>,
 }
@@ -240,6 +242,7 @@ impl Fetcher {
             payers: vec![],
             deduct: false,
             cred_names: vec![],
+            used_credential: AtomicBool::new(false),
             secrets: std::sync::Mutex::new(vec![]),
         }
     }
@@ -334,6 +337,7 @@ impl Fetcher {
                 list.push((n.clone(), enc.clone()));
                 list.push((n.clone(), v.clone()));
             }
+            self.used_credential.store(true, Ordering::SeqCst);
             out = out.replace(&format!("{{{{cred:{n}}}}}"), &enc);
         }
         Ok(out)
@@ -472,6 +476,7 @@ impl Fetcher {
             if let Some(c) = &cred
                 && let Ok(v) = self.state.crypto.decrypt(&c.value)
             {
+                self.used_credential.store(true, Ordering::SeqCst);
                 req = req.header(c.header_name.as_str(), v);
             }
             let res = match req.send().await {
