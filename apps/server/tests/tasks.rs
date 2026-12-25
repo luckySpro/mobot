@@ -2023,7 +2023,12 @@ async fn conversation_distills_into_a_skill_with_replay_sample() {
     .unwrap()
     .last_insert_id() as i64;
     let long = "本周完成：上线定时任务。".repeat(10);
-    for (role, c) in [("user", "帮我写这周的周报"), ("assistant", long.as_str()), ("user", "以后都按这个格式"), ("assistant", "好")] {
+    for (role, c) in [
+        ("user", "帮我写这周的周报"),
+        ("assistant", long.as_str()),
+        ("user", "以后都按这个格式"),
+        ("assistant", "好"),
+    ] {
         sql::exec(
             &t.state.db.write,
             "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
@@ -2035,12 +2040,22 @@ async fn conversation_distills_into_a_skill_with_replay_sample() {
     // 别人的对话不能用。
     let bob = t.login("bob", "bob-pass-1234").await;
     let (s, _) = t
-        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&bob), Some(json!({})))
+        .call(
+            "POST",
+            &format!("/api/conversations/{conv}/distill"),
+            Some(&bob),
+            Some(json!({})),
+        )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     let (s, d) = t
-        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&alice), Some(json!({})))
+        .call(
+            "POST",
+            &format!("/api/conversations/{conv}/distill"),
+            Some(&alice),
+            Some(json!({})),
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "{d}");
     assert_eq!(d["name"], "周报格式");
@@ -2051,8 +2066,12 @@ async fn conversation_distills_into_a_skill_with_replay_sample() {
 
     // 已有草稿：不再调模型，不扣费。
     let (s, d2) = t
-        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&alice),
-              Some(json!({"draft": {"name": "周报", "description": "x", "body": "三段"}})))
+        .call(
+            "POST",
+            &format!("/api/conversations/{conv}/distill"),
+            Some(&alice),
+            Some(json!({"draft": {"name": "周报", "description": "x", "body": "三段"}})),
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "{d2}");
     assert_eq!(d2["charged"], 0);
@@ -2060,8 +2079,12 @@ async fn conversation_distills_into_a_skill_with_replay_sample() {
 
     // 回放：用草稿跑当初的请求。
     let (s, r) = t
-        .call("POST", "/api/skills/replay", Some(&alice),
-              Some(json!({"name": d["name"], "body": d["body"], "input": d["sample_input"]})))
+        .call(
+            "POST",
+            "/api/skills/replay",
+            Some(&alice),
+            Some(json!({"name": d["name"], "body": d["body"], "input": d["sample_input"]})),
+        )
         .await;
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(r["charged"], 250);
