@@ -5,3 +5,6 @@
 *.db-shm
 node_modules/
 web/dist
+apps/desktop/target
+apps/desktop/gen
+apps/desktop/updater.ci.json

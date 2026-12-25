@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "本地页面（服务器设置、升级窗口）可以调用的命令。服务器页面的权限在运行时按地址单独授予。",
+  "windows": ["main", "update"],
+  "local": true,
+  "permissions": [
+    "core:default",
+    "allow-get-config",
+    "allow-set-server",
+    "allow-update-state",
+    "allow-update-check",
+    "allow-update-install",
+    "allow-open-download-page"
+  ]
+}

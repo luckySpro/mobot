@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>mobot</title><link rel="stylesheet" href="base.css"></head>
+<body>
+  <div class="card">
+    <div class="brand"><img src="logo.svg" alt=""><h1 id="title"></h1></div>
+    <p id="msg"></p>
+    <p class="hint" id="notes" hidden></p>
+    <p class="hint" data-tr="你的对话和任务都保存在服务器上，升级不会丢失。"></p>
+    <p class="ok" id="prog" hidden></p>
+    <p class="err" id="err" hidden></p>
+    <button class="btn" id="install" hidden data-tr="立即升级"></button>
+    <div class="row"><button class="btn sec" id="later" hidden data-tr="稍后"></button><button class="btn sec" id="dl" data-tr="前往下载页面"></button></div>
+  </div>
+  <script type="module" src="update.js"></script>
+</body>
+</html>

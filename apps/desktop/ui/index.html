@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>mobot</title><link rel="stylesheet" href="base.css"></head>
+<body>
+  <form class="card" id="f">
+    <div class="brand"><img src="logo.svg" alt=""><div><h1 data-tr="连接你的 mobot"></h1><div class="sub" data-tr="填写服务器地址，之后打开桌面端会直接进入。"></div></div></div>
+    <label><span data-tr="服务器地址"></span><input id="url" autocomplete="url" spellcheck="false" placeholder="https://mobot.example.com" autofocus></label>
+    <p class="hint" data-tr="公网地址必须使用 https；本机和局域网地址可以用 http。"></p>
+    <p class="err" id="err" hidden></p>
+    <p class="ok" id="ok" hidden></p>
+    <div class="row"><button type="button" class="btn sec" id="cancel" hidden data-tr="取消"></button><button class="btn" id="go" data-tr="连接"></button></div>
+    <p class="foot" id="ver"></p>
+  </form>
+  <script type="module" src="setup.js"></script>
+</body>
+</html>
