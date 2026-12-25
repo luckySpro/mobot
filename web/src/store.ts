@@ -13,6 +13,8 @@ export const store = reactive({
   /** 确认了卡片（建任务、记住一件事）后加一，让旁边的助手资料跟着刷新。 */
   infoTick: 0,
   usage: null as UsageSummary | null,
+  /** 等你确认的审批数。 */
+  pending: 0,
 })
 
 let epoch = 0
@@ -61,6 +63,8 @@ export function resetStore() {
   store.convs = []
   store.convsLoaded = false
   store.usage = null
+  store.pending = 0
+  import('./desktop').then((d) => d.reportStatus(0))
 }
 
 export function fmtTokens(n: number): string {
@@ -117,4 +121,16 @@ export function schedText(s: string | null | undefined): string {
   if ((m = s.match(/^每 (\d+) 分钟$/))) return tr('每 {0} 分钟', m[1])
   if ((m = s.match(/^(.+) 一次$/))) return tr('{0} 一次', m[1])
   return s
+}
+
+/** 刷新待审批数；桌面端同步托盘角标，数量变多且窗口在后台时发系统通知。 */
+export async function loadPending() {
+  const e = epoch
+  const r = await get<{ pending: number }>('/approvals/count').catch(() => null)
+  if (!r || e !== epoch) return
+  const more = r.pending > store.pending
+  store.pending = r.pending
+  const d = await import('./desktop')
+  d.reportStatus(r.pending)
+  if (more && document.visibilityState !== 'visible') d.desktopNotify(tr('mobot：有事项等你确认'), tr('{0} 项等你确认，打开“审批”处理', r.pending))
 }

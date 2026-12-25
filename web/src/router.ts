@@ -20,6 +20,7 @@ export const router = createRouter({
         { path: 'tasks', name: 'tasks', component: () => import('./views/Tasks.vue') },
         { path: 'tasks/:id', name: 'task', component: () => import('./views/TaskEdit.vue') },
         { path: 'results', name: 'results', component: () => import('./views/Results.vue') },
+        { path: 'approvals', name: 'approvals', component: () => import('./views/Approvals.vue') },
         { path: 'skills', name: 'skills', component: () => import('./views/Skills.vue') },
         { path: 'credentials', name: 'credentials', component: () => import('./views/Credentials.vue') },
         { path: 'overview', name: 'overview', component: () => import('./views/Overview.vue'), meta: { admin: true } },

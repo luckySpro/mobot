@@ -6,6 +6,7 @@ import { setUnauthorizedHandler, setToken } from './api'
 import { resetStore } from './store'
 import './styles.css'
 import { loadLang, tr } from './i18n'
+import { registerWorker } from './push'
 
 setUnauthorizedHandler(() => {
   setToken(null)
@@ -18,4 +19,6 @@ Promise.all([loadLang(), loadMe()]).then(() => {
   const app = createApp(App).use(router)
   app.config.globalProperties.tr = tr
   app.mount('#app')
+  // 已经开过推送的浏览器，每次打开都确认 Service Worker 在。
+  registerWorker()
 })

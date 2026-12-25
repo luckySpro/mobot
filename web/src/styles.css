@@ -4,6 +4,7 @@
   --text:#1D1B1C; --text-2:#3B3A3E; --text-3:#5E6468;
   --accent:#2E5D4A; --accent-soft:#EEF7F2; --on-accent:#FFFEF8;
   --warn:#806332; --warn-bg:#F9F4DC; --danger:#9E2F2F; --danger-bg:#F2CAC9;
+  --info:#2A3C5C; --info-bg:#E6F2FF; /* 黛蓝 东方既白 */
   --scrim:rgba(29,27,28,.35);
   color-scheme: light;
 }
@@ -12,6 +13,7 @@
   --text:#F8F4ED; --text-2:#E4DFD7; --text-3:#A8A29A;
   --accent:#7BC092; --accent-soft:#1A3B2E; --on-accent:#141414;
   --warn:#F8C471; --warn-bg:#3A3122; --danger:#F2B9B2; --danger-bg:#481E1C;
+  --info:#C3D7DF; --info-bg:#1A3A5F; /* 井天蓝 青黛 */
   --scrim:rgba(0,0,0,.55);
   color-scheme: dark;
 }

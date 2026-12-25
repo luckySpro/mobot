@@ -36,6 +36,7 @@ const f = reactive({
   assistant_id: null as number | null, title: '', prompt: '', skill_id: '' as string | number, kind: 'daily' as Kind,
   time: '09:00', days: [1] as number[], minutes: 60, at: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
   enabled: true, use_web: false, notify_url: '', notify_hint: null as string | null,
+  confirm_web: 'none', review_mode: 'none', review_left: 0,
 })
 const kinds: { id: Kind; label: string }[] = [
   { id: 'daily', label: tr('每天') }, { id: 'weekdays', label: tr('工作日') }, { id: 'weekly', label: tr('每周') },
@@ -49,6 +50,7 @@ function fill(x: Task) {
   Object.assign(f, {
     assistant_id: x.assistant_id, title: x.title, prompt: x.prompt, skill_id: x.skill_id ?? '', kind: s.kind, timezone: x.timezone,
     enabled: x.enabled, use_web: x.use_web, notify_url: '', notify_hint: x.notify_hint,
+    confirm_web: x.confirm_web, review_mode: x.review_mode, review_left: x.review_left,
   })
   if (s.kind === 'interval') f.minutes = s.minutes
   else if (s.kind === 'once') f.at = s.at.replace(' ', 'T')
@@ -93,6 +95,7 @@ async function save() {
     assistant_id: f.assistant_id, title: f.title, prompt: f.prompt, skill_id: f.skill_id === '' ? null : Number(f.skill_id), schedule: schedule(),
     timezone: f.timezone || null, enabled: f.enabled, use_web: f.use_web,
     notify_url: f.notify_url.trim() ? f.notify_url.trim() : null,
+    confirm_web: f.use_web ? f.confirm_web : 'none', review_mode: f.review_mode,
   }
   try {
     const x = isNew.value ? await post<Task>('/tasks', body) : await put<Task>(`/tasks/${task.value!.id}`, body)
@@ -227,6 +230,22 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <label class="grow">{{ tr('时区') }}<input v-model="f.timezone" class="field" placeholder="Asia/Taipei"></label>
         </div>
         <label v-if="!digest" class="check"><input v-model="f.use_web" type="checkbox">{{ tr('允许联网查资料（按设置中心的白名单，内网地址一律禁止）') }}</label>
+        <label v-if="!digest && f.use_web">{{ tr('联网前先问我') }}
+          <select v-model="f.confirm_web" class="field">
+            <option value="none">{{ tr('不用问') }}</option>
+            <option value="credentials">{{ tr('要用我的凭证时问我') }}</option>
+            <option value="all">{{ tr('每次联网都问我') }}</option>
+          </select>
+        </label>
+        <label>{{ tr('结果先给我看') }}
+          <select v-model="f.review_mode" class="field">
+            <option value="none">{{ tr('不用，直接送达') }}</option>
+            <option value="first">{{ tr('前几次先给我看') }}</option>
+            <option value="always">{{ tr('每次都先给我看') }}</option>
+          </select>
+          <small v-if="f.review_mode === 'first' && task" class="hintline">{{ tr('还要审核 {0} 次', f.review_left) }}</small>
+        </label>
+        <p v-if="f.confirm_web !== 'none' || f.review_mode !== 'none'" class="hintline">{{ tr('需要你确认时，任务会停下来，在“审批”里等你处理，并推送通知；超时没处理这次运行就作废。') }}</p>
         <label>{{ tr('完成后推送到（可选）') }}
           <input v-model="f.notify_url" class="field" :placeholder="f.notify_hint ? tr('已设置 {0}，留空不变', f.notify_hint) : tr('飞书 / 企业微信 / 钉钉机器人地址')">
           <span v-if="f.notify_hint" class="hintline">{{ tr('已设置') }} {{ f.notify_hint }} · <a href="#" @click.prevent="clearNotify">{{ tr('移除') }}</a></span>

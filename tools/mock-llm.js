@@ -33,6 +33,12 @@ http.createServer((req, res) => {
     if (!j.stream) {
       const sys = (j.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
       if (sys.includes('[模拟失败]')) { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":{"message":"demo failure"}}'); return; }
+      // 定时任务联网演示：标题含“汇率”时先要求抓网页，用来演示联网前确认。
+      if (j.tools && sys.includes('汇率') && !(j.messages || []).some((m) => m.role === 'tool')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'fetch_url', arguments: JSON.stringify({ url: 'https://rate.example.com/usd-twd?key={{cred:行情}}' }) } }] } }], usage: { prompt_tokens: 380, completion_tokens: 40 } }));
+        return;
+      }
       let content = (results.find(([k]) => (k === '摘要要求') === sys.includes('【摘要要求】') && sys.includes(k)) || results[0])[1];
       // 修改结果：按“第二条写详细一点”改原文第二条，其余不动。
       const m = sys.match(/【原结果】\n([\s\S]*?)\n\n【修改要求】/);
