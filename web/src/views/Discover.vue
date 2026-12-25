@@ -46,23 +46,32 @@ async function load(text = String(route.query.q ?? '')) {
     failed.value = false
   } catch (e) {
     if (n !== seq) return
-    failed.value = !page.value
+    failed.value = true
     toast(errText(e, tr('加载失败')))
   }
 }
 onMounted(() => load())
 let timer: number | undefined
+/** 输入框最近写进地址的词；地址变成别的词，说明是前进后退或点了链接。 */
+let sent = q.value.trim()
 function search(wait = 0) {
   clearTimeout(timer)
   timer = window.setTimeout(() => {
     timer = undefined
-    go({ q: q.value.trim() })
+    sent = q.value.trim()
+    // 上次没取到时，同一个词也重新取。
+    if (failed.value && sent === String(route.query.q ?? '')) load(sent)
+    else go({ q: sent })
   }, wait)
 }
-/** 以地址为准取结果：打字、清除、浏览器前进后退都走这里；还在打字时不改输入框。 */
+/** 以地址为准取结果：打字、清除、浏览器前进后退都走这里；前进后退时丢掉还没提交的输入。 */
 watch(() => String(route.query.q ?? ''), (v) => {
   if (route.name !== 'discover') return
-  if (!timer && q.value.trim() !== v) q.value = v
+  if (v !== sent) {
+    clearTimeout(timer)
+    timer = undefined
+    q.value = sent = v
+  }
   load(v)
 })
 onUnmounted(() => clearTimeout(timer))

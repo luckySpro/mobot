@@ -63,6 +63,13 @@ const base = process.argv[2], out = process.argv[3];
       await p.waitForFunction(() => document.querySelector('.find input').value === '蒸馏' && document.querySelectorAll('.post').length === 1);
       await p.click('.find button');
       await p.waitForSelector('.share');
+      // 搜索失败时不留旧结果，可以重试。
+      await p.route('**/api/discover?q=%E8%92%B8*', (r) => r.fulfill({ status: 200, body: '坏掉的回应' }), { times: 1 });
+      await p.fill('.find input', '蒸馏');
+      await p.click('.empty .lnk');
+      await p.waitForFunction(() => document.querySelectorAll('.post').length === 1);
+      await p.click('.find button');
+      await p.waitForSelector('.share');
       await p.click('.tabs button:nth-child(2)');
       await p.click('.tools .chip');
       await p.click('.tools .chip');
