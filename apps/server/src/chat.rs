@@ -11,7 +11,7 @@ use crate::llm::{self, Turn};
 use crate::providers::{self, Route};
 use crate::quota::{self, UsageRecord};
 use crate::sql::{self, all, exec, one};
-use crate::{AppState, settings};
+use crate::{AppState, settings, shares};
 use mobot_api_types as api;
 use sea_orm::{FromQueryResult, TransactionTrait};
 use std::collections::HashMap;
@@ -31,11 +31,12 @@ struct ConvRow {
     task_id: Option<i64>,
     share_id: Option<i64>,
     share_pay_mode: Option<String>,
+    share_price: Option<i64>,
     schedule: Option<String>,
     timezone: Option<String>,
 }
 
-fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
+fn conv_dto(r: ConvRow, rules: &shares::PayRules) -> api::Conversation {
     let schedule_text = r.schedule.as_deref().and_then(|s| {
         serde_json::from_str::<mobot_core::schedule::Schedule>(s)
             .ok()
@@ -50,7 +51,7 @@ fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
         updated_at: r.updated_at,
         pay_mode: r
             .share_id
-            .map(|_| r.share_pay_mode.unwrap_or_else(|| default_pay.to_owned())),
+            .map(|_| rules.mode(r.share_pay_mode.as_deref(), r.share_price.unwrap_or(0))),
         kind: r.kind,
         task_id: r.task_id,
         share_id: r.share_id,
@@ -60,14 +61,10 @@ fn conv_dto(r: ConvRow, default_pay: &str) -> api::Conversation {
 
 const CONV_SELECT: &str = "SELECT c.id, c.assistant_id, c.title, c.updated_at, c.kind, c.task_id, c.share_id,
     (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
-    s.pay_mode AS share_pay_mode, t.schedule, t.timezone
+    s.pay_mode AS share_pay_mode, s.price AS share_price, t.schedule, t.timezone
     FROM conversations c
     LEFT JOIN shares s ON s.id = c.share_id
     LEFT JOIN tasks t ON t.id = COALESCE(c.task_id, s.task_id)";
-
-pub async fn default_pay_mode(state: &AppState) -> AppResult<String> {
-    settings::get_string(state, "runtime.share_pay_mode").await
-}
 
 pub async fn list(state: &AppState, user: &CurrentUser) -> AppResult<Vec<api::Conversation>> {
     let rows: Vec<ConvRow> = all(
@@ -78,7 +75,7 @@ pub async fn list(state: &AppState, user: &CurrentUser) -> AppResult<Vec<api::Co
         vec![user.user.id.into()],
     )
     .await?;
-    let dp = default_pay_mode(state).await?;
+    let dp = shares::PayRules::load(state).await?;
     Ok(rows.into_iter().map(|r| conv_dto(r, &dp)).collect())
 }
 
@@ -90,7 +87,7 @@ pub async fn owned(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<a
     )
     .await?;
     // 别人的会话和不存在的会话一样返回 404，不泄露是否存在。
-    let dp = default_pay_mode(state).await?;
+    let dp = shares::PayRules::load(state).await?;
     r.map(|r| conv_dto(r, &dp)).ok_or(AppError::NotFound)
 }
 
@@ -272,6 +269,7 @@ pub async fn send(
     let c = owned(state, user, conv).await?;
     // “/技能名 问题”：用该技能的说明作为本次的系统提示。
     let skill = crate::skills::from_message(state, user.user.id, content).await?;
+    let memory = crate::memory::any(state, c.assistant_id).await?;
     let mut system = assistants::persona(state, c.assistant_id, true).await?;
     system.push_str("用用户使用的语言回答，先给结论，再给必要的细节；不确定的事直说不确定。");
     let question = match &skill {
@@ -428,6 +426,7 @@ pub async fn send(
             tx: tx.clone(),
         },
         max_steps: max_fetches + 4,
+        memory,
         guard,
     };
     tokio::spawn(job.run(tx));
@@ -504,6 +503,8 @@ struct Job {
     timeout: Duration,
     tools: ChatTools,
     max_steps: u32,
+    /// 系统提示里带了助手的记忆。
+    memory: bool,
     guard: ReplyGuard,
 }
 
@@ -560,6 +561,29 @@ impl Job {
                 if text.trim().is_empty() && cards.is_empty() && !stopped {
                     text = "模型没有返回内容，请换个说法再试。".into();
                 }
+                // 同一话题里前面的回答会带进上下文，用过的私人内容也算进来。
+                let earlier_sql = format!(
+                    "SELECT EXISTS (SELECT 1 FROM messages m WHERE ({TIMELINE}) AND m.id < ? AND m.private_use LIKE ?) AS v"
+                );
+                let earlier = |kind: &'static str| {
+                    sql::scalar(
+                        &st.db.read,
+                        &earlier_sql,
+                        [
+                            timeline_args(self.tools.conversation_id),
+                            vec![self.asst_id.into(), sql::like(kind).into()],
+                        ]
+                        .concat(),
+                    )
+                };
+                let used =
+                    self.tools.fetcher.as_ref().is_some_and(|f| {
+                        f.used_credential.load(std::sync::atomic::Ordering::SeqCst)
+                    });
+                let private = crate::posts::private_use(
+                    self.memory || earlier("memory").await? > 0,
+                    used || earlier("credential").await? > 0,
+                );
                 let txn = st.db.write.begin().await?;
                 let charged = quota::record_usage(
                     &txn,
@@ -580,7 +604,7 @@ impl Job {
                 exec(
                     &txn,
                     "UPDATE messages SET content = ?, status = 'done', input_tokens = ?, output_tokens = ?, charged = ?,
-                                         cards = ?, steps = ?, stopped = ? WHERE id = ?",
+                                         cards = ?, steps = ?, stopped = ?, private_use = ? WHERE id = ?",
                     vec![
                         text.into(),
                         u.input.into(),
@@ -589,6 +613,7 @@ impl Job {
                         take(serde_json::to_string(&cards)).into(),
                         steps.into(),
                         stopped.into(),
+                        private.into(),
                         self.asst_id.into(),
                     ],
                 )

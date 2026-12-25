@@ -530,7 +530,29 @@ async fn copy_makes_an_independent_task() {
     body["skill_id"] = sk["id"].clone();
     let task = t.task(&alice, body).await;
     assert_eq!(task["skill_name"], "brief");
-    let (_, share) = t.call("POST", "/api/shares", Some(&alice), Some(json!({"task_id": task["id"], "title": "每日早报", "description": "", "category": "资讯"}))).await;
+    let mut input =
+        json!({"task_id": task["id"], "title": "每日早报", "description": "", "category": "资讯"});
+    let (_, share) = t
+        .call("POST", "/api/shares", Some(&alice), Some(input.clone()))
+        .await;
+    assert_eq!(share["allow_copy"], false);
+    let (s, _) = t
+        .call(
+            "POST",
+            &format!("/api/shares/{}/copy", share["id"]),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "默认不开放复制，提示词不外泄");
+    input["allow_copy"] = json!(true);
+    t.call(
+        "PUT",
+        &format!("/api/shares/{}", share["id"]),
+        Some(&alice),
+        Some(input),
+    )
+    .await;
     let (s, copy) = t
         .call(
             "POST",
@@ -1308,4 +1330,291 @@ async fn first_results_stay_when_a_new_topic_starts() {
         .unwrap();
     assert_eq!(t.messages(&alice, first).await.len(), 2);
     assert_eq!(open(&t, &alice, &aid).await, first);
+}
+
+async fn memory(t: &T, token: &str, assistant: &Value) {
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("/api/assistants/{assistant}/memories"),
+            Some(token),
+            Some(json!({"content": "住在台北"})),
+        )
+        .await;
+    assert!(s.is_success(), "{v}");
+}
+
+#[tokio::test]
+async fn subscribers_never_get_runs_from_before_sharing() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+    memory(&t, &alice, &task["assistant_id"]).await;
+    let before = tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, share) = t
+        .call(
+            "POST",
+            "/api/shares",
+            Some(&alice),
+            Some(
+                json!({"task_id": tid, "title": "每日早报", "description": "", "category": "资讯"}),
+            ),
+        )
+        .await;
+    let url = format!("/api/shares/{}", share["id"]);
+    let (_, d) = t.call("GET", &url, Some(&bob), None).await;
+    assert_eq!(d["sample"], Value::Null, "分享前的结果不当样例");
+    let (_, conv) = t
+        .call("POST", &format!("{url}/subscribe"), Some(&bob), None)
+        .await;
+    let m = t.messages(&bob, conv["id"].as_i64().unwrap()).await;
+    assert!(m.iter().all(|m| m["kind"] != "result"), "{m:?}");
+    // 分享后的结果不带记忆，可以给新订阅者看。
+    let after = tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let (_, conv) = t
+        .call("POST", &format!("{url}/subscribe"), Some(&admin), None)
+        .await;
+    let m = t.messages(&admin, conv["id"].as_i64().unwrap()).await;
+    assert!(m.iter().any(|m| m["run_id"] == after), "{m:?}");
+    let (_, d) = t.call("GET", &url, Some(&bob), None).await;
+    assert_eq!(d["sample"], "今日早报：一切正常");
+    let private = async |run: i64| {
+        let (s, d) = t
+            .call(
+                "POST",
+                "/api/posts/draft",
+                Some(&alice),
+                Some(json!({"source": "run", "id": run})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{d}");
+        d["private_use"].clone()
+    };
+    assert_eq!(private(before).await, "memory");
+    assert_eq!(private(after).await, "");
+}
+
+#[tokio::test]
+async fn posts_are_reviewed_snapshots() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+    memory(&t, &alice, &task["assistant_id"]).await;
+    let run = tasks::execute(&t.state, tid, "manual", 0, None)
+        .await
+        .unwrap();
+    let src = json!({"source": "run", "id": run});
+    let (s, _) = t
+        .call("POST", "/api/posts/draft", Some(&bob), Some(src.clone()))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "不能取别人的结果");
+    let (s, v) = t
+        .call(
+            "POST",
+            "/api/credentials",
+            Some(&alice),
+            Some(json!({"name": "k", "domain": "api.example.com", "header_name": "Authorization", "value": "secret-123456"})),
+        )
+        .await;
+    assert!(s.is_success(), "{v}");
+    let mut body = json!({"source": src, "title": "今天的早报", "description": "", "category": "资讯", "content": "改过的正文 100% 独家"});
+    let post = async |b: &Value| {
+        t.call("POST", "/api/posts", Some(&alice), Some(b.clone()))
+            .await
+    };
+    let (s, v) = post(&body).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v.to_string().contains("confirm_private"), "{v}");
+    body["confirm_private"] = json!(true);
+    let mut leak = body.clone();
+    leak["content"] = json!("值是 secret-123456");
+    let (s, v) = post(&leak).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v.to_string().contains("凭证"), "{v}");
+    body["open_subscription"] = json!(true);
+    let (s, p) = post(&body).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert!(p["share_id"].is_i64(), "同时开放了订阅：{p}");
+    assert_eq!(post(&body).await.0, StatusCode::CONFLICT);
+    let url = format!("/api/posts/{}", p["id"]);
+
+    // 搜索正文；百分号按原样匹配。
+    for (q, n) in [("100%25", 1), ("10%25%25", 0), ("alice", 1)] {
+        let (_, d) = t
+            .call("GET", &format!("/api/discover?q={q}"), Some(&bob), None)
+            .await;
+        assert_eq!(d["posts"].as_array().unwrap().len(), n, "{q}: {d}");
+    }
+    let (_, got) = t.call("GET", &url, Some(&bob), None).await;
+    assert_eq!(got["content"], "改过的正文 100% 独家");
+    assert_eq!(got["mine"], false);
+    for _ in 0..2 {
+        t.call("POST", &format!("{url}/save"), Some(&bob), None)
+            .await;
+    }
+    let (_, got) = t.call("GET", &url, Some(&bob), None).await;
+    assert_eq!((&got["saves"], &got["saved"]), (&json!(1), &json!(true)));
+    for (m, b) in [("DELETE", None), ("PUT", Some(body.clone()))] {
+        let (s, _) = t.call(m, &url, Some(&bob), b).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "只有作者能 {m}");
+    }
+
+    // 管理员下架后别人看不到，作者还在；作者可以彻底撤下。
+    let (s, _) = t
+        .call(
+            "PUT",
+            &format!("/api/admin/posts/{}", p["id"]),
+            Some(&admin),
+            Some(json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        t.call("GET", &url, Some(&bob), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        t.call("GET", &url, Some(&alice), None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        t.call("DELETE", &url, Some(&alice), None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        t.call("GET", &url, Some(&alice), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // 撤下后可以重新发布。
+    body["open_subscription"] = json!(false);
+    assert_eq!(post(&body).await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn paid_subscriptions_need_the_switch_and_consent() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    let bob = t.login("bob", "bob-pass-1234").await;
+    t.provider(&admin, "ok").await;
+    let task = t.task(&alice, daily("早报")).await;
+    let tid = task["id"].as_i64().unwrap();
+    let mut input = json!({"task_id": tid, "title": "每日早报", "description": "", "category": "资讯", "price": 400});
+    let (s, v) = t
+        .call("POST", "/api/shares", Some(&alice), Some(input.clone()))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "默认关闭：{v}");
+    t.setting(&admin, "runtime.share_paid_enabled", json!(true))
+        .await;
+    t.setting(&admin, "runtime.share_fee_percent", json!(10))
+        .await;
+    let (s, share) = t
+        .call("POST", "/api/shares", Some(&alice), Some(input.clone()))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{share}");
+    assert_eq!(share["pay_mode"], "paid");
+    let url = format!("/api/shares/{}", share["id"]);
+
+    // 不带价格订阅会被拦下，界面必须先让人看到价格。
+    let (s, _) = t
+        .call("POST", &format!("{url}/subscribe"), Some(&bob), None)
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, conv) = t
+        .call(
+            "POST",
+            &format!("{url}/subscribe"),
+            Some(&bob),
+            Some(json!({"price": 400})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{conv}");
+    assert_eq!(conv["pay_mode"], "paid");
+    let conv = conv["id"].as_i64().unwrap();
+    assert_eq!(t.balance(&bob).await, 1_000_000, "订阅当下不扣");
+
+    let run = async |trigger: &str| {
+        tasks::execute(&t.state, tid, trigger, 0, None)
+            .await
+            .unwrap();
+        (t.balance(&alice).await, t.balance(&bob).await)
+    };
+    // 分享者付模型费 150，收 400 的九成。
+    assert_eq!(
+        run("schedule").await,
+        (1_000_000 - 150 + 360, 1_000_000 - 400)
+    );
+    // 手动运行不收费，结果照发。
+    assert_eq!(
+        run("manual").await,
+        (1_000_000 - 300 + 360, 1_000_000 - 400)
+    );
+    let results = async || {
+        t.messages(&bob, conv)
+            .await
+            .iter()
+            .filter(|m| m["kind"] == "result")
+            .count()
+    };
+    assert_eq!(results().await, 2);
+    let (_, u) = t.call("GET", "/api/me/usage", Some(&alice), None).await;
+    assert_eq!(u["recent"][1]["kind"], "earn", "{u}");
+    assert_eq!(u["total_granted"], 1_000_000, "收入不算赠送");
+
+    // 涨价后没确认就不发也不扣，只问一次。
+    input["price"] = json!(500);
+    t.call("PUT", &url, Some(&alice), Some(input)).await;
+    assert_eq!(run("schedule").await.1, 1_000_000 - 400);
+    assert_eq!(run("schedule").await.1, 1_000_000 - 400);
+    assert_eq!(results().await, 2);
+    let asked = t
+        .messages(&bob, conv)
+        .await
+        .iter()
+        .filter(|m| m["content"].as_str().unwrap().contains("确认之前"))
+        .count();
+    assert_eq!(asked, 1);
+    let (_, d) = t.call("GET", &url, Some(&bob), None).await;
+    assert_eq!(d["needs_accept"], true);
+    let accept = async |price: i64| {
+        t.call(
+            "POST",
+            &format!("{url}/accept"),
+            Some(&bob),
+            Some(json!({"price": price})),
+        )
+        .await
+    };
+    assert_eq!(accept(400).await.0, StatusCode::CONFLICT);
+    let (_, d) = accept(500).await;
+    assert_eq!(d["needs_accept"], false, "{d}");
+    assert_eq!(run("schedule").await.1, 1_000_000 - 900);
+
+    // 余额不够就跳过，不会扣成负数。
+    let left = t.balance(&bob).await - 100;
+    t.call(
+        "POST",
+        &format!("/api/admin/users/{}/quota", t.ids[2]),
+        Some(&admin),
+        Some(json!({"amount": -left, "note": "测试"})),
+    )
+    .await;
+    assert_eq!(run("schedule").await.1, 100);
+
+    // 关掉开关，回到默认的平摊。
+    t.setting(&admin, "runtime.share_paid_enabled", json!(false))
+        .await;
+    assert_eq!(run("schedule").await.1, 100 - 75);
 }

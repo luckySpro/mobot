@@ -480,6 +480,7 @@ struct ShareRow {
     id: i64,
     title: String,
     pay_mode: Option<String>,
+    price: i64,
     enabled: bool,
 }
 
@@ -487,6 +488,9 @@ struct ShareRow {
 struct Sub {
     user_id: i64,
     conversation_id: i64,
+    agreed_price: i64,
+    agreed_schedule: String,
+    asked: String,
 }
 
 /// 一位收件人：谁、发到哪个会话、扣多少。
@@ -495,6 +499,8 @@ struct Recipient {
     conversation_id: i64,
     pays: bool,
     portion: i64,
+    /// 付费订阅这次要付给分享者的 token。
+    price: i64,
 }
 
 fn system_prompt(persona: &str, t: &TaskRow, use_web: bool) -> String {
@@ -575,7 +581,7 @@ pub async fn execute(
 
     let share: Option<ShareRow> = one(
         &state.db.read,
-        "SELECT id, title, pay_mode, enabled FROM shares WHERE task_id = ?",
+        "SELECT id, title, pay_mode, price, enabled FROM shares WHERE task_id = ?",
         vec![task_id.into()],
     )
     .await?;
@@ -583,7 +589,7 @@ pub async fn execute(
         Some(s) if s.enabled => {
             all(
                 &state.db.read,
-                "SELECT s.user_id, s.conversation_id FROM subscriptions s JOIN users u ON u.id = s.user_id
+                "SELECT s.user_id, s.conversation_id, s.agreed_price, s.agreed_schedule, s.asked FROM subscriptions s JOIN users u ON u.id = s.user_id
                  WHERE s.share_id = ? AND u.disabled = 0 ORDER BY s.id",
                 vec![s.id.into()],
             )
@@ -646,14 +652,19 @@ pub async fn execute(
         conversation_id: t.conversation_id,
         pays: route.deduct,
         portion: 0,
+        price: 0,
     }];
     let mut skipped_subs: Vec<Sub> = vec![];
+    // 价格或频率变了、还没重新确认的付费订阅者。
+    let mut waiting_subs: Vec<Sub> = vec![];
     if shared {
-        let default = settings::get_string(state, "runtime.share_pay_mode").await?;
-        let mut mode = share
+        let (admin, price) = share
             .as_ref()
-            .and_then(|s| s.pay_mode.clone())
-            .unwrap_or(default);
+            .map(|s| (s.pay_mode.as_deref(), s.price))
+            .unwrap_or_default();
+        let mut mode = crate::shares::PayRules::load(state)
+            .await?
+            .mode(admin, price);
         if mode == "platform" {
             let cap = settings::get_i64(state, "runtime.share_platform_cap").await?;
             if cap > 0 && platform_month_spend(state).await? >= cap {
@@ -671,6 +682,7 @@ pub async fn execute(
                 conversation_id: s.conversation_id,
                 pays: false,
                 portion: 0,
+                price: 0,
             });
         }
         match mode.as_str() {
@@ -682,6 +694,34 @@ pub async fn execute(
             "owner" => {
                 for r in &mut recipients {
                     r.pays = r.user_id == t.user_id;
+                }
+            }
+            "paid" => {
+                // 付费订阅：模型费用由分享者付，订阅者按同意过的价格付给分享者。
+                // 分享者手动运行（包括它的重试）不收费，免得多点几次就多收几次。
+                let free = trigger == "manual"
+                    || (trigger == "retry" && retries_manual(state, task_id).await?);
+                recipients.truncate(1);
+                recipients[0].pays = can_spend(state, t.user_id).await?;
+                for s in &subs {
+                    if !crate::shares::terms_ok(
+                        s.agreed_price,
+                        &s.agreed_schedule,
+                        price,
+                        &t.schedule,
+                    ) {
+                        waiting_subs.push(s.clone());
+                    } else if !free && quota::balance(&state.db.write, s.user_id).await? < price {
+                        skipped_subs.push(s.clone());
+                    } else {
+                        recipients.push(Recipient {
+                            user_id: s.user_id,
+                            conversation_id: s.conversation_id,
+                            pays: false,
+                            portion: 0,
+                            price: if free { 0 } else { price },
+                        });
+                    }
                 }
             }
             _ => {
@@ -696,10 +736,7 @@ pub async fn execute(
                         r.pays = true;
                         kept.push(r);
                     } else {
-                        skipped_subs.push(Sub {
-                            user_id: r.user_id,
-                            conversation_id: r.conversation_id,
-                        });
+                        skipped_subs.push(subs[i - 1].clone());
                     }
                 }
                 recipients = kept;
@@ -751,7 +788,8 @@ pub async fn execute(
         t.user_id,
         Some(run_id),
         max_fetches.max(0) as u32,
-        !shared,
+        // 和记忆一样，只要分享着就不用，这样分享后的结果都能给别人看。
+        share.is_none(),
     );
     fetcher.deduct = route.deduct && pay_mode.as_deref() != Some("platform");
     fetcher.payers = recipients
@@ -786,6 +824,7 @@ pub async fn execute(
         }
         _ => None,
     };
+    let memory = share.is_none() && crate::memory::any(state, t.assistant_id).await?;
     let persona = assistants::persona(state, t.assistant_id, share.is_none()).await?;
     let mut system = system_prompt(&persona, &t, use_web);
     if sandbox.is_some() {
@@ -859,7 +898,7 @@ pub async fn execute(
 
     let before: Vec<(i64, i64)> = {
         let mut v = vec![];
-        for r in recipients.iter().filter(|r| r.portion > 0) {
+        for r in recipients.iter().filter(|r| r.portion + r.price > 0) {
             v.push((r.user_id, quota::balance(&state.db.write, r.user_id).await?));
         }
         v
@@ -871,16 +910,37 @@ pub async fn execute(
         Some("split") => Some(format!("共享运行，{payers} 人平摊")),
         Some("owner") => Some("共享运行，分享者承担".to_string()),
         Some("platform") => Some("共享运行，平台承担".to_string()),
+        Some("paid") => Some("共享运行，付费订阅".to_string()),
         _ => None,
     };
     let n_div = (payers.max(1)) as i64;
+    let share_id = share.as_ref().map(|s| s.id);
+    let share_title = share
+        .as_ref()
+        .map_or(t.title.as_str(), |s| s.title.as_str());
+    let fee_percent = settings::get_i64(state, "runtime.share_fee_percent").await?;
+    // 摘要汇总了各个助手的内容，按用过私人内容算。
+    let private = crate::posts::private_use(
+        memory || digest,
+        fetcher
+            .used_credential
+            .load(std::sync::atomic::Ordering::SeqCst),
+    );
+    let mut income = (0, 0);
+    let mut delivered = 0_i64;
     let txn = state.db.write.begin().await?;
     for r in &recipients {
+        // 运行期间余额可能已经花掉，扣款前再看一次。
+        if r.price > 0 && quota::balance(&txn, r.user_id).await? < r.price {
+            skipped_subs.extend(subs.iter().find(|s| s.user_id == r.user_id).cloned());
+            continue;
+        }
+        delivered += 1;
         let msg_id = exec(
             &txn,
             "INSERT INTO messages (conversation_id, role, content, status, model, key_source, input_tokens, output_tokens,
-                                   charged, kind, run_id, created_at)
-             VALUES (?, 'assistant', ?, 'done', ?, ?, ?, ?, ?, 'result', ?, ?)",
+                                   charged, kind, run_id, private_use, created_at)
+             VALUES (?, 'assistant', ?, 'done', ?, ?, ?, ?, ?, 'result', ?, ?, ?)",
             vec![
                 r.conversation_id.into(),
                 c.text.clone().into(),
@@ -888,8 +948,9 @@ pub async fn execute(
                 key_source.into(),
                 u.input.into(),
                 u.output.into(),
-                r.portion.into(),
+                (r.portion + r.price).into(),
                 run_id.into(),
+                private.into(),
                 now.clone().into(),
             ],
         )
@@ -901,6 +962,20 @@ pub async fn execute(
             vec![now.clone().into(), r.conversation_id.into()],
         )
         .await?;
+        if r.price > 0 {
+            income.0 += r.price;
+            income.1 += 1;
+            share_entry(
+                &txn,
+                r.user_id,
+                "purchase",
+                -r.price,
+                &format!("订阅“{share_title}”"),
+                run_id,
+                share_id,
+            )
+            .await?;
+        }
         // 账本：付费的人各记一条；平台承担 / 自有 Key 只给任务主人记一条 0 扣减，方便核对 token。
         let record = r.pays
             || (r.user_id == t.user_id
@@ -936,11 +1011,25 @@ pub async fn execute(
             .await?;
         }
     }
+    if income.0 > 0 {
+        let fee = income.0 * fee_percent / 100;
+        let note = format!("“{share_title}”{} 人付费订阅", income.1);
+        share_entry(
+            &txn,
+            t.user_id,
+            "earn",
+            income.0 - fee,
+            &note,
+            run_id,
+            share_id,
+        )
+        .await?;
+    }
     exec(
         &txn,
         "UPDATE runs SET status = 'done', input_tokens = ?, output_tokens = ?, cost = ?, fetches = ?, content = ?,
-                         finished_at = ? WHERE id = ?",
-        vec![u.input.into(), u.output.into(), cost.into(), fetches.into(), c.text.clone().into(), now.clone().into(), run_id.into()],
+                         finished_at = ?, recipients = ?, private_use = ? WHERE id = ?",
+        vec![u.input.into(), u.output.into(), cost.into(), fetches.into(), c.text.clone().into(), now.clone().into(), delivered.into(), private.into(), run_id.into()],
     )
     .await?;
     exec(
@@ -951,8 +1040,31 @@ pub async fn execute(
     .await?;
     txn.commit().await?;
 
+    let price = share.as_ref().map_or(0, |s| s.price);
+    for s in &waiting_subs {
+        // 同样的条件只问一次。
+        let terms = format!("{price}|{}", t.schedule);
+        if s.asked == terms {
+            continue;
+        }
+        exec(
+            &state.db.write,
+            "UPDATE subscriptions SET asked = ? WHERE conversation_id = ?",
+            vec![terms.into(), s.conversation_id.into()],
+        )
+        .await?;
+        let _ = notify::notice(
+            state,
+            s.conversation_id,
+            &format!(
+                "“{share_title}”现在是 {}，每次更新 {price} token。你确认之前不会收到更新，也不会扣费。请到“发现”里打开它确认。",
+                describe(&t.schedule)
+            ),
+        )
+        .await;
+    }
     for s in &skipped_subs {
-        let title = share.as_ref().map(|s| s.title.as_str()).unwrap_or(&t.title);
+        let title = share_title;
         let _ = notify::notice(
             state,
             s.conversation_id,
@@ -969,6 +1081,45 @@ pub async fn execute(
         notify::webhook(state, &url, "", &format!("【{}】\n{}", t.title, c.text)).await;
     }
     Ok(run_id)
+}
+
+/// 付费订阅的一笔收支。
+async fn share_entry<C: sea_orm::ConnectionTrait>(
+    c: &C,
+    user_id: i64,
+    kind: &str,
+    delta: i64,
+    note: &str,
+    run_id: i64,
+    share_id: Option<i64>,
+) -> AppResult<()> {
+    exec(
+        c,
+        "INSERT INTO ledger (user_id, kind, delta, note, run_id, share_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        vec![
+            user_id.into(),
+            kind.into(),
+            delta.into(),
+            note.into(),
+            run_id.into(),
+            share_id.into(),
+            sql::now().into(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// 这次重试的源头是不是手动运行。
+async fn retries_manual(state: &AppState, task_id: i64) -> AppResult<bool> {
+    Ok(crate::sql::scalar(
+        &state.db.write,
+        "SELECT COALESCE((SELECT trigger = 'manual' FROM runs WHERE task_id = ? AND trigger <> 'retry' AND parent_id IS NULL
+                          ORDER BY id DESC LIMIT 1), 0) AS v",
+        vec![task_id.into()],
+    )
+    .await?
+        > 0)
 }
 
 /// 余额跨过提醒线或用完时，在用户会话里提醒一次。
@@ -1095,9 +1246,9 @@ pub async fn revise(
     let now = sql::now();
     let new_id = exec(
         &state.db.write,
-        "INSERT INTO runs (task_id, trigger, status, attempt, model, recipients, parent_id, instruction, started_at)
-         VALUES (?, 'manual', 'running', 0, ?, 1, ?, ?, ?)",
-        vec![base.task_id.into(), route.label.clone().into(), base.id.into(), instruction.into(), now.into()],
+        "INSERT INTO runs (task_id, trigger, status, attempt, model, recipients, parent_id, instruction, private_use, started_at)
+         VALUES (?, 'manual', 'running', 0, ?, 1, ?, ?, (SELECT private_use FROM runs WHERE id = ?), ?)",
+        vec![base.task_id.into(), route.label.clone().into(), base.id.into(), instruction.into(), base.id.into(), now.into()],
     )
     .await?
     .last_insert_id() as i64;

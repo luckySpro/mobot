@@ -54,3 +54,33 @@ async fn assistants_migration_adopts_existing_conversations() {
     let m = q("SELECT COUNT(*), 0 FROM messages").await;
     assert_eq!(m[0][0], Some(1));
 }
+
+#[tokio::test]
+async fn ledger_rebuild_keeps_every_entry() {
+    let mut opt = sea_orm::ConnectOptions::new("sqlite::memory:");
+    opt.max_connections(1);
+    let db = Database::connect(opt).await.unwrap();
+    Migrator::up(&db, Some(7)).await.unwrap();
+    db.execute_unprepared(
+        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at, updated_at) VALUES (1, 'a', 'a', '', 'admin', 0, '', '');
+         INSERT INTO ledger (id, user_id, kind, delta, run_id, share_id, note, created_at) VALUES (3, 1, 'grant', 100, NULL, NULL, 'n', ''), (9, 1, 'usage', -30, 5, 6, NULL, '');",
+    )
+    .await
+    .unwrap();
+    Migrator::up(&db, None).await.unwrap();
+    db.execute_unprepared(
+        "INSERT INTO ledger (user_id, kind, delta, created_at) VALUES (1, 'earn', 7, '')",
+    )
+    .await
+    .unwrap();
+    let r = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT SUM(delta), MAX(id), SUM(run_id * 10 + share_id) FROM ledger",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let v: Vec<i64> = (0..3).map(|i| r.try_get_by_index(i).unwrap()).collect();
+    assert_eq!(v, [77, 10, 56], "余额不变，编号接着往后");
+}

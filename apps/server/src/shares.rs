@@ -3,7 +3,7 @@
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult, field};
 use crate::sql::{self, all, exec, one, scalar};
-use crate::{AppState, chat, notify, settings, tasks};
+use crate::{AppState, chat, notify, posts, settings, tasks};
 use mobot_api_types as api;
 use mobot_core::user::Role;
 use sea_orm::{FromQueryResult, TransactionTrait};
@@ -20,6 +20,57 @@ pub async fn categories(state: &AppState) -> AppResult<Vec<String>> {
         .collect())
 }
 
+/// 出钱方式的全局规则。付费订阅的开关关着时，定过价的分享按默认方式处理。
+pub struct PayRules {
+    pub default: String,
+    pub paid_enabled: bool,
+}
+
+impl PayRules {
+    pub async fn load(state: &AppState) -> AppResult<Self> {
+        Ok(PayRules {
+            default: settings::get_string(state, "runtime.share_pay_mode").await?,
+            paid_enabled: settings::get_bool(state, "runtime.share_paid_enabled").await?,
+        })
+    }
+
+    /// 实际生效的方式：管理员单独设置 > 分享者定价 > 全局默认。
+    pub fn mode(&self, admin: Option<&str>, price: i64) -> String {
+        match admin {
+            Some(m) => m.to_owned(),
+            None if self.paid_enabled && price > 0 => "paid".to_owned(),
+            None => self.default.clone(),
+        }
+    }
+}
+
+/// 订阅者同意过的条件是否仍然有效：没涨价，更新频率也没变。
+pub fn terms_ok(agreed_price: i64, agreed_schedule: &str, price: i64, schedule: &str) -> bool {
+    agreed_price >= price && agreed_schedule == schedule
+}
+
+/// 可以给别人看的运行结果：分享之后才跑的、没用过私人内容的原始结果。
+/// 分享者自己改过的版本不算，订阅者本来也收不到。参数：任务 id、`after_run_id`。
+const PUBLIC_RUN: &str =
+    "SELECT id, content, model FROM runs WHERE task_id = ? AND id > ? AND status = 'done'
+    AND private_use = '' AND parent_id IS NULL ORDER BY id DESC LIMIT 1";
+
+#[derive(FromQueryResult)]
+struct PublicRun {
+    id: i64,
+    content: String,
+    model: Option<String>,
+}
+
+async fn public_run(state: &AppState, r: &Row) -> AppResult<Option<PublicRun>> {
+    Ok(one(
+        &state.db.read,
+        PUBLIC_RUN,
+        vec![r.task_id.into(), r.after_run_id.into()],
+    )
+    .await?)
+}
+
 #[derive(FromQueryResult)]
 struct Row {
     id: i64,
@@ -30,6 +81,11 @@ struct Row {
     description: String,
     category: String,
     pay_mode: Option<String>,
+    price: i64,
+    allow_copy: bool,
+    after_run_id: i64,
+    agreed_price: Option<i64>,
+    agreed_schedule: Option<String>,
     enabled: bool,
     created_at: String,
     schedule: String,
@@ -40,24 +96,39 @@ struct Row {
 }
 
 const SELECT: &str = "SELECT s.id, s.task_id, s.owner_id, u.display_name AS owner, s.title, s.description, s.category,
-    s.pay_mode, s.enabled, s.created_at, t.schedule, t.last_run_at,
+    s.pay_mode, s.price, s.allow_copy, s.after_run_id, me.agreed_price, me.agreed_schedule, s.enabled, s.created_at, t.schedule, t.last_run_at,
     (SELECT COUNT(*) FROM subscriptions x WHERE x.share_id = s.id) AS subscribers,
-    (SELECT COUNT(*) FROM subscriptions x WHERE x.share_id = s.id AND x.user_id = ?) AS subscribed,
+    me.id IS NOT NULL AS subscribed,
     (SELECT CAST(AVG(cost) AS INTEGER) FROM (SELECT cost FROM runs r WHERE r.task_id = s.task_id AND r.status = 'done'
         ORDER BY r.id DESC LIMIT 5)) AS avg_cost
-    FROM shares s JOIN users u ON u.id = s.owner_id JOIN tasks t ON t.id = s.task_id";
+    FROM shares s JOIN users u ON u.id = s.owner_id JOIN tasks t ON t.id = s.task_id
+    LEFT JOIN subscriptions me ON me.share_id = s.id AND me.user_id = ?";
 
-fn dto(r: Row, me: i64, default_pay: &str) -> api::Share {
+fn dto(r: Row, me: i64, rules: &PayRules) -> api::Share {
+    let mode = rules.mode(r.pay_mode.as_deref(), r.price);
+    let needs_accept = mode == "paid"
+        && r.subscribed > 0
+        && !terms_ok(
+            r.agreed_price.unwrap_or(0),
+            r.agreed_schedule.as_deref().unwrap_or(""),
+            r.price,
+            &r.schedule,
+        );
     api::Share {
         id: r.id,
         task_id: r.task_id,
         owner: r.owner,
+        owner_id: r.owner_id,
         mine: r.owner_id == me,
         title: r.title,
         description: r.description,
         category: r.category,
         pay_mode_override: r.pay_mode.is_some(),
-        pay_mode: r.pay_mode.unwrap_or_else(|| default_pay.to_owned()),
+        pay_mode: mode,
+        price: r.price,
+        allow_copy: r.allow_copy,
+        needs_accept,
+        sample: None,
         schedule_text: tasks::describe(&r.schedule),
         enabled: r.enabled,
         subscribers: r.subscribers,
@@ -83,45 +154,100 @@ pub async fn get(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api
     if !r.enabled && r.owner_id != user.user.id && user.role != Role::Admin {
         return Err(AppError::NotFound);
     }
-    let dp = chat::default_pay_mode(state).await?;
-    Ok(dto(r, user.user.id, &dp))
+    let rules = PayRules::load(state).await?;
+    Ok(dto(r, user.user.id, &rules))
 }
 
-/// 发现页：分类、全局默认出钱方式和全部能力。筛选、排序在前端做（数量在千级以内）。
-pub async fn discover(state: &AppState, user: &CurrentUser) -> AppResult<api::DiscoverPage> {
+/// 详情：比列表多一份最近更新的样例。付费的只给开头。
+pub async fn detail(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<api::Share> {
+    let mut s = get(state, user, id).await?;
+    let r = get_row(state, user.user.id, id).await?;
+    let limit = if s.pay_mode == "paid" && !s.mine {
+        200
+    } else {
+        usize::MAX
+    };
+    s.sample = public_run(state, &r)
+        .await?
+        .map(|x| x.content.chars().take(limit).collect());
+    Ok(s)
+}
+
+/// 发现页：分类、出钱规则、订阅和作品。`q` 在这里筛（作品正文也参与），分类和排序在前端做（数量在千级以内）。
+pub async fn discover(
+    state: &AppState,
+    user: &CurrentUser,
+    q: &str,
+) -> AppResult<api::DiscoverPage> {
     let admin = user.role == Role::Admin;
+    let like = sql::like(q);
     let rows: Vec<Row> = all(
         &state.db.read,
         &format!(
-            "{SELECT} WHERE s.enabled = 1 OR s.owner_id = ? OR ? ORDER BY s.id DESC LIMIT 1000"
+            "{SELECT} WHERE (s.enabled = 1 OR s.owner_id = ? OR ?)
+               AND (s.title LIKE ? ESCAPE '\\' OR s.description LIKE ? ESCAPE '\\' OR s.category LIKE ? ESCAPE '\\'
+                    OR u.display_name LIKE ? ESCAPE '\\')
+             ORDER BY s.id DESC LIMIT 1000"
         ),
-        vec![user.user.id.into(), user.user.id.into(), admin.into()],
+        vec![
+            user.user.id.into(),
+            user.user.id.into(),
+            admin.into(),
+            like.clone().into(),
+            like.clone().into(),
+            like.clone().into(),
+            like.into(),
+        ],
     )
     .await?;
-    let dp = chat::default_pay_mode(state).await?;
+    let rules = PayRules::load(state).await?;
     Ok(api::DiscoverPage {
         categories: categories(state).await?,
-        default_pay_mode: dp.clone(),
+        default_pay_mode: rules.default.clone(),
+        posts: posts::list(state, user, q).await?,
+        paid_enabled: rules.paid_enabled,
+        price_max: settings::get_i64(state, "runtime.share_price_max").await?,
+        fee_percent: settings::get_i64(state, "runtime.share_fee_percent").await?,
         items: rows
             .into_iter()
-            .map(|r| dto(r, user.user.id, &dp))
+            .map(|r| dto(r, user.user.id, &rules))
             .collect(),
     })
 }
 
-async fn check_fields(
+/// 新定价或改价：开关打开时才能定价，且不超过上限。
+async fn check_price(state: &AppState, price: i64) -> AppResult<()> {
+    if price == 0 {
+        return Ok(());
+    }
+    if !settings::get_bool(state, "runtime.share_paid_enabled").await? {
+        return Err(field("price", "付费订阅还没有开放"));
+    }
+    let max = settings::get_i64(state, "runtime.share_price_max").await?;
+    if price < 0 || price > max {
+        return Err(field(
+            "price",
+            format!("每次更新的价格在 0 到 {max} token 之间"),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn check_fields(
     state: &AppState,
-    i: &api::ShareInput,
+    title: &str,
+    description: &str,
+    category: &str,
 ) -> AppResult<(String, String, String)> {
-    let title = i.title.trim();
+    let title = title.trim();
     if title.is_empty() || title.chars().count() > 40 {
         return Err(field("title", "名称需要 1–40 个字"));
     }
-    let desc = i.description.trim();
+    let desc = description.trim();
     if desc.chars().count() > 300 {
         return Err(field("description", "简介请控制在 300 字以内"));
     }
-    let cat = i.category.trim();
+    let cat = category.trim();
     if !categories(state).await?.iter().any(|c| c == cat) {
         return Err(field("category", "请选择一个分类"));
     }
@@ -133,7 +259,8 @@ pub async fn publish(
     user: &CurrentUser,
     i: &api::ShareInput,
 ) -> AppResult<api::Share> {
-    let (title, desc, cat) = check_fields(state, i).await?;
+    let (title, desc, cat) = check_fields(state, &i.title, &i.description, &i.category).await?;
+    check_price(state, i.price).await?;
     let owner = scalar(
         &state.db.read,
         "SELECT COUNT(*) AS v FROM tasks WHERE id = ? AND user_id = ?",
@@ -155,9 +282,10 @@ pub async fn publish(
     let now = sql::now();
     let r = exec(
         &state.db.write,
-        "INSERT INTO shares (owner_id, task_id, title, description, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO shares (owner_id, task_id, title, description, category, price, allow_copy, after_run_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(id) FROM runs), 0), ?, ?)
          ON CONFLICT (task_id) DO NOTHING",
-        vec![user.user.id.into(), i.task_id.into(), title.into(), desc.into(), cat.into(), now.clone().into(), now.into()],
+        vec![user.user.id.into(), i.task_id.into(), title.into(), desc.into(), cat.into(), i.price.into(), i.allow_copy.into(), now.clone().into(), now.into()],
     )
     .await?;
     if r.rows_affected() == 0 {
@@ -180,15 +308,20 @@ pub async fn update_mine(
     id: i64,
     i: &api::ShareInput,
 ) -> AppResult<api::Share> {
-    mine(state, user, id).await?;
-    let (title, desc, cat) = check_fields(state, i).await?;
+    let cur = mine(state, user, id).await?;
+    let (title, desc, cat) = check_fields(state, &i.title, &i.description, &i.category).await?;
+    if i.price != cur.price {
+        check_price(state, i.price).await?;
+    }
     exec(
         &state.db.write,
-        "UPDATE shares SET title = ?, description = ?, category = ?, updated_at = ? WHERE id = ?",
+        "UPDATE shares SET title = ?, description = ?, category = ?, price = ?, allow_copy = ?, updated_at = ? WHERE id = ?",
         vec![
             title.clone().into(),
             desc.into(),
             cat.into(),
+            i.price.into(),
+            i.allow_copy.into(),
             sql::now().into(),
             id.into(),
         ],
@@ -274,11 +407,49 @@ pub async fn admin_update(
     get(state, admin, id).await
 }
 
+/// 按现在的价格订阅或重新确认，返回同意的价格（不收费时为 0）。
+/// 界面显示的价格比现在低，说明中途涨了价，要让用户重新看过。
+async fn agree(state: &AppState, r: &Row, i: &api::SubscribeInput) -> AppResult<i64> {
+    let rules = PayRules::load(state).await?;
+    if rules.mode(r.pay_mode.as_deref(), r.price) != "paid" {
+        return Ok(0);
+    }
+    if i.price < r.price {
+        return Err(AppError::Conflict(format!(
+            "现在每次更新要付 {} token，请刷新后重新确认",
+            r.price
+        )));
+    }
+    Ok(r.price)
+}
+
+/// 价格或更新频率变了以后重新确认，确认后才继续收到更新。
+pub async fn accept(
+    state: &AppState,
+    user: &CurrentUser,
+    id: i64,
+    i: &api::SubscribeInput,
+) -> AppResult<api::Share> {
+    let r = get_row(state, user.user.id, id).await?;
+    if r.subscribed == 0 {
+        return Err(AppError::NotFound);
+    }
+    let price = agree(state, &r, i).await?;
+    exec(
+        &state.db.write,
+        "UPDATE subscriptions SET agreed_price = ?, agreed_schedule = ? WHERE share_id = ? AND user_id = ?",
+        vec![price.into(), r.schedule.into(), id.into(), user.user.id.into()],
+    )
+    .await?;
+    detail(state, user, id).await
+}
+
 /// 订阅：建一个订阅会话，之后每次运行的结果都发到这里。
 pub async fn subscribe(
     state: &AppState,
     user: &CurrentUser,
     id: i64,
+    i: &api::SubscribeInput,
 ) -> AppResult<api::Conversation> {
     let r = get_row(state, user.user.id, id).await?;
     if !r.enabled {
@@ -292,6 +463,7 @@ pub async fn subscribe(
     if r.subscribed > 0 {
         return Err(AppError::Conflict("已经订阅过了".into()));
     }
+    let price = agree(state, &r, i).await?;
     let now = sql::now();
     let txn = state.db.write.begin().await?;
     let conv = exec(
@@ -303,25 +475,17 @@ pub async fn subscribe(
     .last_insert_id() as i64;
     exec(
         &txn,
-        "INSERT INTO subscriptions (share_id, user_id, conversation_id, created_at) VALUES (?, ?, ?, ?)",
-        vec![id.into(), user.user.id.into(), conv.into(), now.into()],
+        "INSERT INTO subscriptions (share_id, user_id, conversation_id, agreed_price, agreed_schedule, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        vec![id.into(), user.user.id.into(), conv.into(), price.into(), r.schedule.clone().into(), now.into()],
     )
     .await?;
     txn.commit().await?;
-    // 把最近一次结果先放进去，订阅后马上有内容可看。
-    #[derive(FromQueryResult)]
-    struct Last {
-        id: i64,
-        content: String,
-        model: Option<String>,
-    }
-    let last: Option<Last> = one(
-        &state.db.read,
-        "SELECT id, content, model FROM runs WHERE task_id = ? AND status = 'done'
-         ORDER BY (id = (SELECT current_run_id FROM tasks WHERE id = ?)) DESC, id DESC LIMIT 1",
-        vec![r.task_id.into(), r.task_id.into()],
-    )
-    .await?;
+    // 把最近一次能公开的结果先放进去，订阅后马上有内容可看；付费的从下一次更新开始。
+    let last = if price > 0 {
+        None
+    } else {
+        public_run(state, &r).await?
+    };
     if let Some(l) = last {
         exec(
             &state.db.write,
@@ -335,9 +499,14 @@ pub async fn subscribe(
         state,
         conv,
         &format!(
-            "已订阅“{}”（{}）。之后每次更新会自动发到这里。",
+            "已订阅“{}”（{}{}）。之后每次更新会自动发到这里。",
             r.title,
-            tasks::describe(&r.schedule)
+            tasks::describe(&r.schedule),
+            if price > 0 {
+                format!("，每次 {price} token")
+            } else {
+                String::new()
+            }
         ),
     )
     .await?;
@@ -349,6 +518,9 @@ pub async fn copy(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<ap
     let r = get_row(state, user.user.id, id).await?;
     if !r.enabled && r.owner_id != user.user.id {
         return Err(AppError::NotFound);
+    }
+    if !r.allow_copy && r.owner_id != user.user.id {
+        return Err(AppError::Conflict("分享者没有开放复制".into()));
     }
     #[derive(FromQueryResult)]
     struct T {

@@ -125,6 +125,17 @@ pub async fn delete(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<
     Ok(())
 }
 
+/// 这个助手有没有记忆。
+pub async fn any(state: &AppState, assistant_id: Option<i64>) -> AppResult<bool> {
+    Ok(scalar(
+        &state.db.read,
+        "SELECT EXISTS (SELECT 1 FROM memories WHERE assistant_id = ?) AS v",
+        vec![assistant_id.into()],
+    )
+    .await?
+        > 0)
+}
+
 /// 写进系统提示的记忆；没有时为空。
 pub async fn prompt(state: &AppState, assistant_id: i64) -> AppResult<String> {
     #[derive(FromQueryResult)]

@@ -116,10 +116,26 @@ pub fn app(state: AppState) -> Router {
         .route("/shares", post(work::publish))
         .route(
             "/shares/{id}",
-            put(work::update_share).delete(work::unpublish),
+            get(work::get_share)
+                .put(work::update_share)
+                .delete(work::unpublish),
         )
         .route("/shares/{id}/subscribe", post(work::subscribe))
         .route("/shares/{id}/copy", post(work::copy_share))
+        .route("/shares/{id}/accept", post(work::accept_share))
+        .route("/posts", post(work::publish_post))
+        .route("/posts/draft", post(work::draft_post))
+        .route(
+            "/posts/{id}",
+            get(work::get_post)
+                .put(work::update_post)
+                .delete(work::remove_post),
+        )
+        .route(
+            "/posts/{id}/save",
+            post(work::save_post).delete(work::unsave_post),
+        )
+        .route("/admin/posts/{id}", put(work::admin_post))
         .route("/admin/shares/{id}", put(work::admin_share))
         .route("/skills", get(work::list_skills).post(work::import_skill))
         .route(

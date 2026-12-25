@@ -143,6 +143,8 @@ fn entry(r: Row) -> api::LedgerEntry {
             "usage" => api::LedgerKind::Usage,
             "topup" => api::LedgerKind::Topup,
             "redeem" => api::LedgerKind::Redeem,
+            "purchase" => api::LedgerKind::Purchase,
+            "earn" => api::LedgerKind::Earn,
             _ => api::LedgerKind::Adjust,
         },
         delta: r.delta,
@@ -166,14 +168,14 @@ pub async fn summary(state: &AppState, user_id: i64, recent: u64) -> AppResult<a
     let balance = balance(db, user_id).await?;
     let total_granted = scalar(
         db,
-        "SELECT COALESCE(SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind <> 'usage' AND delta > 0",
+        "SELECT COALESCE(SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind NOT IN ('usage', 'earn') AND delta > 0",
         vec![user_id.into()],
     )
     .await?;
     let used = |since: String| {
         scalar(
             db,
-            "SELECT COALESCE(-SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind = 'usage' AND created_at >= ?",
+            "SELECT COALESCE(-SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind IN ('usage', 'purchase') AND created_at >= ?",
             vec![user_id.into(), since.into()],
         )
     };
@@ -211,7 +213,7 @@ pub async fn summary(state: &AppState, user_id: i64, recent: u64) -> AppResult<a
 pub async fn warn_line(state: &AppState, user_id: i64) -> AppResult<i64> {
     let total_granted = scalar(
         &state.db.read,
-        "SELECT COALESCE(SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind <> 'usage' AND delta > 0",
+        "SELECT COALESCE(SUM(delta), 0) AS v FROM ledger WHERE user_id = ? AND kind NOT IN ('usage', 'earn') AND delta > 0",
         vec![user_id.into()],
     )
     .await?;
@@ -272,7 +274,7 @@ pub async fn user_quotas(state: &AppState) -> AppResult<Vec<api::UserQuota>> {
         &state.db.read,
         "SELECT u.id AS user_id,
                 COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.user_id = u.id), 0) AS balance,
-                COALESCE((SELECT -SUM(delta) FROM ledger l WHERE l.user_id = u.id AND kind = 'usage' AND created_at >= ?), 0) AS used_30d
+                COALESCE((SELECT -SUM(delta) FROM ledger l WHERE l.user_id = u.id AND kind IN ('usage', 'purchase') AND created_at >= ?), 0) AS used_30d
          FROM users u ORDER BY u.id",
         vec![ago(30 * 86_400).into()],
     )

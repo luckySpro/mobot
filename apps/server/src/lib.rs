@@ -11,6 +11,7 @@ pub mod error;
 pub mod llm;
 pub mod memory;
 pub mod notify;
+pub mod posts;
 pub mod providers;
 pub mod quota;
 pub mod routes;

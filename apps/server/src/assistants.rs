@@ -287,14 +287,6 @@ pub async fn persona(
     Ok(s)
 }
 
-fn like(q: &str) -> String {
-    let e = q
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{e}%")
-}
-
 /// 命中位置前后各取一段，方便在列表里看出为什么命中。
 fn snippet(text: &str, q: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -340,7 +332,7 @@ pub async fn search(
         content: String,
         created_at: String,
     }
-    let pat = like(q);
+    let pat = sql::like(q);
     let mut rows: Vec<H> = all(
         &state.db.read,
         "SELECT c.id AS conversation_id, NULL AS task_id, NULL AS run_id, c.assistant_id, c.title, m.content, m.created_at
@@ -381,7 +373,7 @@ mod tests {
 
     #[test]
     fn like_escapes_wildcards() {
-        assert_eq!(like(r"100%_a\"), r"%100\%\_a\\%");
+        assert_eq!(sql::like(r"100%_a\"), r"%100\%\_a\\%");
     }
 
     #[test]

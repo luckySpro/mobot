@@ -48,6 +48,13 @@ pub async fn get_i64(state: &AppState, key: &str) -> AppResult<i64> {
         .ok_or_else(|| AppError::Internal(anyhow::anyhow!("{key} 不是整数")))
 }
 
+pub async fn get_bool(state: &AppState, key: &str) -> AppResult<bool> {
+    get(state, key)
+        .await?
+        .as_bool()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("{key} 不是开关")))
+}
+
 pub async fn get_string(state: &AppState, key: &str) -> AppResult<String> {
     Ok(get(state, key)
         .await?
