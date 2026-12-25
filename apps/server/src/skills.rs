@@ -605,6 +605,37 @@ pub async fn trial(
     )
     .await?
     .ok_or(AppError::NotFound)?;
+    let bundle = match (s.class.as_str(), s.bundle) {
+        ("B", Some(b)) => Some(b),
+        _ => None,
+    };
+    let note = format!("技能试运行：{}", s.name);
+    run_with(state, user, &s.name, &s.body, bundle, input, &note).await
+}
+
+/// 回放：用还没保存的技能草稿跑一次当初的请求，和当初的回答对比。
+pub async fn replay(
+    state: &AppState,
+    user: &CurrentUser,
+    r: &api::SkillReplayRequest,
+) -> AppResult<api::SkillTrialResult> {
+    let name = check_name(r.name.trim())?;
+    if r.body.trim().is_empty() || r.body.chars().count() > 8000 {
+        return Err(field("body", "技能正文需要 1–8000 字"));
+    }
+    let note = format!("技能回放：{name}");
+    run_with(state, user, &name, &r.body, None, &r.input, &note).await
+}
+
+async fn run_with(
+    state: &AppState,
+    user: &CurrentUser,
+    name: &str,
+    body: &str,
+    bundle: Option<Vec<u8>>,
+    input: &str,
+    note: &str,
+) -> AppResult<api::SkillTrialResult> {
     let input = input.trim();
     if input.is_empty() || input.chars().count() > 8000 {
         return Err(field("input", "请输入 1–8000 字的试运行内容"));
@@ -613,14 +644,11 @@ pub async fn trial(
     if route.deduct {
         crate::quota::ensure_can_spend(state, user.user.id).await?;
     }
-    let sandbox = match (s.class.as_str(), s.bundle, crate::sandbox::cfg(state).await) {
-        ("B", Some(b), Some(cfg)) => crate::sandbox::Sandbox::prepare(cfg, &b).ok(),
+    let sandbox = match (bundle, crate::sandbox::cfg(state).await) {
+        (Some(b), Some(cfg)) => crate::sandbox::Sandbox::prepare(cfg, &b).ok(),
         _ => None,
     };
-    let mut system = format!(
-        "你是小墨。按用户的技能“{}”的说明完成请求：\n{}",
-        s.name, s.body
-    );
+    let mut system = format!("你是小墨。按用户的技能“{name}”的说明完成请求：\n{body}");
     if sandbox.is_some() {
         system.push_str("\n技能自带的脚本可以用 run_script 工具在沙箱里运行（没有网络）。");
     }
@@ -638,10 +666,32 @@ pub async fn trial(
     )
     .await
     .map_err(|e| AppError::Unavailable(format!("试运行失败：{e}")))?;
+    let (inp, out, charged) =
+        charge_usage(state, user.user.id, &route, &system, input, &c, note).await?;
+    Ok(api::SkillTrialResult {
+        text: c.text,
+        model: route.label,
+        input_tokens: inp,
+        output_tokens: out,
+        charged,
+        script_runs: sandbox.as_ref().map(|x| x.runs()).unwrap_or(0),
+    })
+}
+
+/// 记一笔用量；返回（输入 token，输出 token，扣了多少）。
+async fn charge_usage(
+    state: &AppState,
+    user_id: i64,
+    route: &crate::providers::Route,
+    system: &str,
+    input: &str,
+    c: &crate::llm::Completion,
+    note: &str,
+) -> AppResult<(i64, i64, i64)> {
     let (inp, out, estimated) = match c.usage {
         Some(u) => (u.input, u.output, false),
         None => (
-            mobot_core::quota::estimate_tokens(&system) + mobot_core::quota::estimate_tokens(input),
+            mobot_core::quota::estimate_tokens(system) + mobot_core::quota::estimate_tokens(input),
             mobot_core::quota::estimate_tokens(&c.text),
             true,
         ),
@@ -656,7 +706,7 @@ pub async fn trial(
         "INSERT INTO ledger (user_id, kind, delta, key_source, model, input_tokens, output_tokens, multiplier_milli, estimated, note, created_at)
          VALUES (?, 'usage', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         vec![
-            user.user.id.into(),
+            user_id.into(),
             (-charged).into(),
             crate::quota::key_source_str(route.key_source).into(),
             route.target.model.clone().into(),
@@ -664,19 +714,173 @@ pub async fn trial(
             out.into(),
             route.multiplier_milli.into(),
             estimated.into(),
-            format!("技能试运行：{}", s.name).into(),
+            note.into(),
             sql::now().into(),
         ],
     )
     .await?;
-    Ok(api::SkillTrialResult {
-        text: c.text,
-        model: route.label,
-        input_tokens: inp,
-        output_tokens: out,
+    Ok((inp, out, charged))
+}
+
+#[derive(FromQueryResult)]
+struct Msg {
+    role: String,
+    content: String,
+}
+
+/// 从对话里找回放样例：最近一组“用户请求 → 有实际内容的回答”。
+fn pick_sample(msgs: &[Msg]) -> Option<(String, String)> {
+    let pairs: Vec<(&Msg, &Msg)> = msgs
+        .windows(2)
+        .filter(|w| w[0].role == "user" && w[1].role == "assistant")
+        .map(|w| (&w[0], &w[1]))
+        .collect();
+    pairs
+        .iter()
+        .rev()
+        .find(|(_, a)| a.content.chars().count() >= 80)
+        .or(pairs.last())
+        .map(|(u, a)| (u.content.clone(), a.content.clone()))
+}
+
+/// 从 JSON 回答里取出技能草稿；模型偶尔会包一层代码块或加说明。
+fn parse_draft(text: &str) -> Option<api::SkillDraftIn> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let v: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
+    let d = api::SkillDraftIn {
+        name: get("name"),
+        description: get("description"),
+        body: get("body"),
+    };
+    (!d.name.is_empty() && !d.body.is_empty()).then_some(d)
+}
+
+/// 把一段对话沉淀成技能草稿（不保存），并给出回放样例。
+pub async fn distill(
+    state: &AppState,
+    user: &CurrentUser,
+    conversation_id: i64,
+    r: &api::DistillRequest,
+) -> AppResult<api::SkillDraft> {
+    crate::chat::owned(state, user, conversation_id).await?;
+    let mut msgs: Vec<Msg> = all(
+        &state.db.read,
+        "SELECT role, content FROM messages
+         WHERE conversation_id = ? AND status = 'done' AND id <= COALESCE(?, id) AND content <> ''
+         ORDER BY id DESC LIMIT 30",
+        vec![conversation_id.into(), r.message_id.into()],
+    )
+    .await?;
+    msgs.reverse();
+    let (sample_input, original_output) = pick_sample(&msgs).unwrap_or_default();
+    let (draft, charged) = match &r.draft {
+        Some(d) => (d.clone(), 0),
+        None => {
+            if msgs.iter().all(|m| m.role != "user") {
+                return Err(field(
+                    "conversation",
+                    "这段对话还没有内容，先聊几句再存成技能",
+                ));
+            }
+            let route = crate::providers::route_for(state, user.user.id).await?;
+            if route.deduct {
+                crate::quota::ensure_can_spend(state, user.user.id).await?;
+            }
+            let transcript: String = msgs
+                .iter()
+                .map(|m| {
+                    let c: String = m.content.chars().take(2000).collect();
+                    format!(
+                        "【{}】{c}\n",
+                        if m.role == "user" { "用户" } else { "助手" }
+                    )
+                })
+                .collect();
+            let system = "你把一段对话里用户反复要的做法整理成一个可复用的技能（SKILL.md 正文）。\
+                只写做法：目标、步骤、输出格式、注意事项；不要写这次对话的具体内容、人名、密钥或网址里的令牌；\
+                不要把用户的个人偏好写成技能（那属于记忆）。\
+                只输出 JSON：{\"name\": \"简短、不含空格\", \"description\": \"一句话用途\", \"body\": \"Markdown 正文\"}";
+            let max_tokens = crate::settings::get_i64(state, "models.max_output_tokens").await?;
+            let c = crate::llm::complete(
+                &state.http,
+                &route.target,
+                system,
+                &transcript,
+                max_tokens,
+                Duration::from_secs(120),
+                None,
+                0,
+            )
+            .await
+            .map_err(|e| AppError::Unavailable(format!("生成技能失败：{e}")))?;
+            let (_, _, charged) = charge_usage(
+                state,
+                user.user.id,
+                &route,
+                system,
+                &transcript,
+                &c,
+                "从对话生成技能",
+            )
+            .await?;
+            let d = parse_draft(&c.text).ok_or_else(|| {
+                AppError::Unavailable("模型没有给出可用的技能草稿，请重试".into())
+            })?;
+            (d, charged)
+        }
+    };
+    let name: String = draft
+        .name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("")
+        .chars()
+        .take(40)
+        .collect();
+    let body: String = draft.body.chars().take(8000).collect();
+    let warnings = scan("SKILL.md", &body);
+    Ok(api::SkillDraft {
+        name,
+        description: draft.description.chars().take(200).collect(),
+        body,
+        sample_input: sample_input.chars().take(8000).collect(),
+        original_output: original_output.chars().take(8000).collect(),
+        warnings,
         charged,
-        script_runs: sandbox.as_ref().map(|x| x.runs()).unwrap_or(0),
     })
+}
+
+#[cfg(test)]
+mod distill_tests {
+    use super::*;
+
+    #[test]
+    fn draft_parses_from_fenced_json() {
+        let d = parse_draft("好的：\n```json\n{\"name\":\"周报\",\"description\":\"写周报\",\"body\":\"1. 完成\"}\n```").unwrap();
+        assert_eq!(d.name, "周报");
+        assert!(parse_draft("{\"name\":\"\",\"body\":\"x\"}").is_none());
+        assert!(parse_draft("没有 JSON").is_none());
+    }
+
+    #[test]
+    fn sample_prefers_substantive_answers() {
+        let m = |_id: i32, role: &str, c: &str| Msg {
+            role: role.into(),
+            content: c.into(),
+        };
+        let long = "很长的回答".repeat(20);
+        let msgs = vec![
+            m(1, "user", "写周报"),
+            m(2, "assistant", &long),
+            m(3, "user", "记住这个格式"),
+            m(4, "assistant", "好"),
+        ];
+        assert_eq!(pick_sample(&msgs).unwrap().0, "写周报");
+        assert_eq!(pick_sample(&msgs[2..]).unwrap().0, "记住这个格式");
+        assert!(pick_sample(&[]).is_none());
+    }
 }
 
 /// 对话里以 `/技能名` 开头时使用该技能。返回（技能名，正文，去掉前缀后的提问）。

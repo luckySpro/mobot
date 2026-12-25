@@ -499,3 +499,22 @@ pub async fn push_test(State(s): S, u: CurrentUser) -> AppResult<Json<api::PushT
         delivered: n as i64,
     }))
 }
+
+// ---------- 2.2 对话沉淀为技能 ----------
+
+pub async fn distill(
+    State(s): S,
+    u: CurrentUser,
+    Path(id): Path<i64>,
+    Json(r): Json<api::DistillRequest>,
+) -> AppResult<Json<api::SkillDraft>> {
+    Ok(Json(skills::distill(&s, &u, id, &r).await?))
+}
+
+pub async fn replay_skill(
+    State(s): S,
+    u: CurrentUser,
+    Json(r): Json<api::SkillReplayRequest>,
+) -> AppResult<Json<api::SkillTrialResult>> {
+    Ok(Json(skills::replay(&s, &u, &r).await?))
+}

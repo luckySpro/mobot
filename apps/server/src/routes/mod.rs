@@ -164,6 +164,8 @@ pub fn app(state: AppState) -> Router {
         .route("/runs/{id}/revise", post(work::revise_run))
         .route("/runs/{id}/restore", post(work::restore_run))
         .route("/skills/{id}/trial", post(work::trial_skill))
+        .route("/skills/replay", post(work::replay_skill))
+        .route("/conversations/{id}/distill", post(work::distill))
         .route(
             "/admin/site-policies",
             get(work::list_policies).post(work::create_policy),

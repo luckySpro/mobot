@@ -79,6 +79,8 @@ async function load() {
     if (q.prompt) f.prompt = String(q.prompt)
     if (q.time) f.time = String(q.time)
     if (q.web) f.use_web = true
+    if (q.skill) f.skill_id = Number(q.skill)
+    if (q.review === 'first' || q.review === 'always') f.review_mode = String(q.review)
     return
   }
   fill(await get<Task>(`/tasks/${route.params.id}`))

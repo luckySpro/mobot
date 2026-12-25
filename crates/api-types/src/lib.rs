@@ -1230,3 +1230,48 @@ pub struct PushTestResult {
     #[ts(type = "number")]
     pub delivered: i64,
 }
+
+// ---------- 2.2 对话沉淀为技能 ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillDraftIn {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DistillRequest {
+    /// 从这条消息往前找样例；不填用最近的对话。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub message_id: Option<i64>,
+    /// 已有草稿（比如对话里提议的技能）：不再让模型生成，只找回放样例。
+    #[serde(default)]
+    pub draft: Option<SkillDraftIn>,
+}
+
+/// 技能草稿和回放样例：sample_input 是当初的请求，original_output 是当初的回答。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillDraft {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub sample_input: String,
+    pub original_output: String,
+    pub warnings: Vec<String>,
+    /// 生成草稿花掉的额度
+    #[ts(type = "number")]
+    pub charged: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SkillReplayRequest {
+    pub name: String,
+    pub body: String,
+    pub input: String,
+}

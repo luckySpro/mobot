@@ -69,6 +69,15 @@ async fn mock_server() -> String {
     };
     let router = Router::new()
         .route("/ok/v1/chat/completions", post(ok))
+        .route(
+            "/skill/v1/chat/completions",
+            post(|| async {
+                axum::Json(json!({
+                    "choices": [{"message": {"role": "assistant", "content": "```json\n{\"name\": \"周报 格式\", \"description\": \"按三段写周报\", \"body\": \"1. 本周完成\\n2. 进行中\\n3. 下周计划\"}\n```"}}],
+                    "usage": {"prompt_tokens": 200, "completion_tokens": 50}
+                }))
+            }),
+        )
         .route("/cred/v1/chat/completions", post(cred))
         .route("/tool/v1/chat/completions", post(tool))
         .route(
@@ -1996,4 +2005,65 @@ async fn web_push_subscriptions_are_checked() {
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (_, info) = t.call("GET", "/api/push", Some(&alice), None).await;
     assert_eq!(info["devices"], 0);
+}
+
+#[tokio::test]
+async fn conversation_distills_into_a_skill_with_replay_sample() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "skill").await;
+    let now = sql::now();
+    let conv = sql::exec(
+        &t.state.db.write,
+        "INSERT INTO conversations (user_id, title, created_at, updated_at) VALUES (?, '周报', ?, ?)",
+        vec![t.ids[1].into(), now.clone().into(), now.clone().into()],
+    )
+    .await
+    .unwrap()
+    .last_insert_id() as i64;
+    let long = "本周完成：上线定时任务。".repeat(10);
+    for (role, c) in [("user", "帮我写这周的周报"), ("assistant", long.as_str()), ("user", "以后都按这个格式"), ("assistant", "好")] {
+        sql::exec(
+            &t.state.db.write,
+            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            vec![conv.into(), role.into(), c.into(), now.clone().into()],
+        )
+        .await
+        .unwrap();
+    }
+    // 别人的对话不能用。
+    let bob = t.login("bob", "bob-pass-1234").await;
+    let (s, _) = t
+        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&bob), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, d) = t
+        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&alice), Some(json!({})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["name"], "周报格式");
+    assert_eq!(d["sample_input"], "帮我写这周的周报");
+    assert_eq!(d["original_output"], long);
+    assert_eq!(d["charged"], 250);
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 250);
+
+    // 已有草稿：不再调模型，不扣费。
+    let (s, d2) = t
+        .call("POST", &format!("/api/conversations/{conv}/distill"), Some(&alice),
+              Some(json!({"draft": {"name": "周报", "description": "x", "body": "三段"}})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{d2}");
+    assert_eq!(d2["charged"], 0);
+    assert_eq!(d2["body"], "三段");
+
+    // 回放：用草稿跑当初的请求。
+    let (s, r) = t
+        .call("POST", "/api/skills/replay", Some(&alice),
+              Some(json!({"name": d["name"], "body": d["body"], "input": d["sample_input"]})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["charged"], 250);
+    assert_eq!(t.balance(&alice).await, 1_000_000 - 500);
 }

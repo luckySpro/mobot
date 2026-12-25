@@ -33,6 +33,12 @@ http.createServer((req, res) => {
     if (!j.stream) {
       const sys = (j.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
       if (sys.includes('[模拟失败]')) { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":{"message":"demo failure"}}'); return; }
+      // 从对话生成技能。
+      if (sys.includes('可复用的技能')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '```json\n' + JSON.stringify({ name: 'AI早报', description: '每天整理 3 条 AI 要闻，每条一句话', body: '## 目标\n整理过去 24 小时最重要的 3 条 AI 新闻。\n\n## 步骤\n1. 只选有实际影响的发布、开源和政策\n2. 每条一句话，先说结论\n3. 末尾注明数据来源\n\n## 格式\n- 标题：**今日 AI 早报**\n- 编号列表，最多 3 条' }) + '\n```' } }], usage: { prompt_tokens: 640, completion_tokens: 120 } }));
+        return;
+      }
       // 定时任务联网演示：标题含“汇率”时先要求抓网页，用来演示联网前确认。
       if (j.tools && sys.includes('汇率') && !(j.messages || []).some((m) => m.role === 'tool')) {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -59,7 +65,7 @@ http.createServer((req, res) => {
       return;
     }
     const prev = last.role === 'tool' ? (j.messages.at(-2).tool_calls?.[0]?.function?.name ?? '') : '';
-    const answer = afterTool[prev] ?? (ask.includes('详细') ? (reply + '\n\n').repeat(12) : reply);
+    const answer = afterTool[prev] ?? (ask.includes('早报') ? results[0][1].replace('3. 欧盟 AI 法案细则进入意见征集阶段', '3. 欧盟公布 AI 法案细则的征求意见稿') : null) ?? (ask.includes('详细') ? (reply + '\n\n').repeat(12) : reply);
     for (const ch of answer.match(/.{1,6}/gs)) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ch } }] })}\n\n`);
       await new Promise((r) => setTimeout(r, 15));
