@@ -28,10 +28,23 @@ const assistant = (name, avatar, duty) => call('POST', '/assistants', { name, av
   await login('xiaolin');
   const [own] = await call('GET', '/assistants');
   const paper = await task(own.id, '每周论文速读', { kind: 'weekly', time: '08:00', days: [1] });
-  const share = await call('POST', '/shares', { task_id: paper.id, title: '每周论文速读', description: '每周一挑三篇值得读的论文，各用一句话说清楚', category: '学习' });
+  const share = await call('POST', '/shares', { task_id: paper.id, title: '每周论文速读', description: '每周一挑三篇值得读的论文，各用一句话说清楚', category: '学习', allow_copy: true });
+  const publish = async (t, title, description, category, open = false) => {
+    await call('POST', `/tasks/${t.id}/run`, { model_id: null });
+    await new Promise((r) => setTimeout(r, 900));
+    const [run] = await call('GET', `/runs?task_id=${t.id}`);
+    const source = { source: 'run', id: run.id };
+    const d = await call('POST', '/posts/draft', source);
+    return call('POST', '/posts', { source, title, description, category, content: d.content, confirm_private: true, open_subscription: open });
+  };
+  await publish(paper, '三篇值得读的小模型论文', '蒸馏、协作记忆和长文本检索，各一句话', '学习');
+  const fx = await task(own.id, '每日汇率', { kind: 'daily', time: '09:30' });
+  await publish(fx, '美元兑新台币走势', '附近 7 日区间', '金融', true);
+  const trip = await task(own.id, '周末去哪', { kind: 'weekly', time: '18:00', days: [5] }, '周末活动');
+  await publish(trip, '本周末台北好去处', '', '生活', true);
 
   await login('dicky');
-  await call('POST', `/shares/${share.id}/subscribe`);
+  await call('POST', `/shares/${share.id}/subscribe`, { price: 0 });
   const [mo] = await call('GET', '/assistants');
   await say(mo.id, '介绍一下 mobot');
   await call('POST', '/conversations', { assistant_id: mo.id, title: null });

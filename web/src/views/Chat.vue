@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
 import ChatCard from '../components/ChatCard.vue'
+import PublishForm from '../components/PublishForm.vue'
 import { del, get, post, streamPost, HttpError } from '../api'
 import { payLabel, tr } from '../i18n'
 import { session, toast } from '../session'
@@ -12,6 +13,7 @@ import { renderMarkdown } from '../md'
 import type { Assistant } from '../api/types/Assistant'
 import type { Conversation } from '../api/types/Conversation'
 import type { Message } from '../api/types/Message'
+import type { PostSource } from '../api/types/PostSource'
 import type { ChatStep } from '../api/types/ChatStep'
 import type { ChatEvent } from '../api/types/ChatEvent'
 
@@ -142,6 +144,13 @@ function meta(m: Message): string {
   return parts.filter(Boolean).join(' · ')
 }
 
+const shareSrc = ref<PostSource | null>(null)
+/** 能分享的内容：自己对话里的回答，和自己任务的结果；订阅收到的是别人的，不能再发布。 */
+function shareable(m: Message): PostSource | null {
+  if (m.role !== 'assistant' || m.status !== 'done' || !m.content) return null
+  if (m.kind === 'chat') return { source: 'message', id: m.id }
+  return m.kind === 'result' && m.run_id && !isSub.value ? { source: 'run', id: m.run_id } : null
+}
 function host(s: ChatStep) {
   try {
     return new URL(s.url).host
@@ -255,6 +264,7 @@ onMounted(load)
       <Mascot :name="face" :size="36" />
       <div class="t"><div class="n">{{ title }}</div><div class="s">{{ subtitle }}<span v-if="conv?.kind === 'subscription'" class="narrow"> · {{ payLabel(conv.pay_mode) }}</span></div></div>
       <span v-if="conv?.kind === 'subscription'" class="pay" :data-pay="conv.pay_mode">{{ payLabel(conv.pay_mode) }}</span>
+      <RouterLink v-if="isSub && conv?.share_id" :to="{ name: 'share', params: { id: conv.share_id } }" class="round sm" :aria-label="tr('查看订阅详情')" :title="tr('查看订阅详情')"><Icon name="compass" :size="20" /></RouterLink>
       <template v-if="conv?.kind === 'task' && conv.task_id">
         <button class="round sm" :aria-label="tr('立即运行')" @click="runNow"><Icon name="play" :size="18" /></button>
         <RouterLink :to="{ name: 'task', params: { id: conv.task_id } }" class="round sm" :aria-label="tr('任务设置')"><Icon name="sliders" :size="18" /></RouterLink>
@@ -292,7 +302,7 @@ onMounted(load)
                   <span v-if="m.status === 'streaming'" class="typing" role="status" :aria-label="tr('正在回复')"><i /><i /><i /></span>
                   <ChatCard v-for="(c, i) in m.cards" :key="i" :card="c" :message-id="m.id" :index="i" @change="replace" @stale="refresh" />
                 </template>
-                <div v-if="meta(m)" class="meta">{{ meta(m) }}</div>
+                <div v-if="meta(m)" class="meta">{{ meta(m) }}<button v-if="shareable(m)" class="shr" @click="shareSrc = shareable(m)"><Icon name="share" :size="14" />{{ tr('分享') }}</button></div>
               </div>
             </div>
           </template>
@@ -317,6 +327,7 @@ onMounted(load)
     </div>
       <div v-if="store.usage && store.usage.warn && !store.usage.exhausted" class="hint">{{ tr('平台额度剩余 {0} token，', fmtTokens(store.usage.balance)) }}<RouterLink :to="{ name: 'usage' }">{{ tr('去充值') }}</RouterLink></div>
     </div>
+    <PublishForm v-if="shareSrc" :key="shareSrc.id" :source="shareSrc" @close="shareSrc = null" @done="shareSrc = null" />
   </div>
 </template>
 
@@ -339,7 +350,8 @@ details.steps { display:block; }
 .steps summary::-webkit-details-marker { display:none; }
 details.steps span { margin:6px 6px 0 0; }
 .steps .no { color:var(--text-3); }
-.meta { font-size:11px; color:var(--text-3); }
+.meta { font-size:11px; color:var(--text-3); display:flex; flex-wrap:wrap; align-items:center; gap:0 10px; }
+.shr { display:inline-flex; gap:4px; align-items:center; font-size:12px; color:var(--text-2); min-height:28px; }
 .notice { align-self:center; max-width:90%; text-align:center; font-size:12px; color:var(--text-3); background:var(--raise); padding:6px 12px; border-radius:12px; overflow-wrap:anywhere; }
 .chead .pay { flex:none; }
 .narrow { display:none; }

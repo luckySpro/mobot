@@ -40,7 +40,7 @@ const ratio = computed(() => {
   return Math.max(0, Math.min(1, u.value.balance / u.value.total_granted))
 })
 
-const kindText: Record<string, string> = { grant: tr('赠送'), usage: tr('使用'), topup: tr('充值'), redeem: tr('兑换'), adjust: tr('调整') }
+const kindText: Record<string, string> = { grant: tr('赠送'), usage: tr('使用'), topup: tr('充值'), redeem: tr('兑换'), adjust: tr('调整'), purchase: tr('订阅支出'), earn: tr('订阅收入') }
 function title(e: LedgerEntry) {
   if (e.kind === 'usage') return e.model ?? tr('模型调用')
   return e.note ? sysText(e.note) : kindText[e.kind]

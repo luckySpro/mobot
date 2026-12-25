@@ -9,6 +9,7 @@ import { t, tr } from '../i18n'
 import type { Task } from '../api/types/Task'
 import type { Skill } from '../api/types/Skill'
 import type { Run } from '../api/types/Run'
+import type { Share } from '../api/types/Share'
 import type { DiscoverPage } from '../api/types/DiscoverPage'
 import type { ModelOption } from '../api/types/ModelOption'
 
@@ -26,7 +27,9 @@ const err = ref('')
 const busy = ref(false)
 const confirmDel = ref(false)
 const shareOpen = ref(false)
-const share = reactive({ title: '', description: '', category: '' })
+const share = reactive({ title: '', description: '', category: '', price: 0, allow_copy: false })
+/** 付费订阅开放时的规则。 */
+const paid = ref<{ max: number; fee: number } | null>(null)
 
 type Kind = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'once'
 const f = reactive({
@@ -144,20 +147,32 @@ async function remove() {
   router.replace({ name: 'tasks' })
 }
 
+/** 新分享，或修改已有的分享。 */
 async function openShare() {
-  const d = await get<DiscoverPage>('/discover').catch((e) => void toast(errText(e, tr('加载失败'))))
-  if (!d) return
-  cats.value = d.categories
-  share.category ||= d.categories[0] ?? ''
-  share.title ||= f.title
-  shareOpen.value = true
+  try {
+    const d = await get<DiscoverPage>('/discover')
+    const cur = task.value?.share_id ? await get<Share>(`/shares/${task.value.share_id}`) : null
+    cats.value = d.categories
+    paid.value = d.paid_enabled ? { max: d.price_max, fee: d.fee_percent } : null
+    if (cur) Object.assign(share, { title: cur.title, description: cur.description, category: cur.category, price: cur.price, allow_copy: cur.allow_copy })
+    else {
+      share.category ||= d.categories[0] ?? ''
+      share.title ||= f.title
+    }
+    shareOpen.value = true
+  } catch (e) {
+    toast(errText(e, tr('加载失败')))
+  }
 }
 async function doShare() {
+  const id = task.value!.share_id
+  const body = { task_id: task.value!.id, ...share, price: Number(share.price) || 0 }
   try {
-    await post('/shares', { task_id: task.value!.id, ...share })
+    if (id) await put(`/shares/${id}`, body)
+    else await post('/shares', body)
     shareOpen.value = false
     fill(await get<Task>(`/tasks/${task.value!.id}`))
-    toast(tr('已分享到发现'))
+    toast(id ? tr('已更新') : tr('已分享到发现'))
   } catch (e) {
     toast(errText(e, tr('分享失败')))
   }
@@ -242,10 +257,10 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
         <div v-if="!digest" class="group form">
           <template v-if="task.share_id">
             <p>{{ tr('这个任务已经分享。订阅的人会在每次运行后收到同一份结果，不重复消耗算力。') }}</p>
-            <div class="acts"><RouterLink :to="{ name: 'discover' }" class="btn sec">{{ tr('去发现页查看') }}</RouterLink><button class="btn danger" @click="unshare">{{ tr('停止分享') }}</button></div>
+            <div class="acts"><RouterLink :to="{ name: 'share', params: { id: task.share_id } }" class="btn sec">{{ tr('去发现页查看') }}</RouterLink><button class="btn sec" @click="openShare">{{ tr('修改') }}</button><button class="btn danger" @click="unshare">{{ tr('停止分享') }}</button></div>
           </template>
           <template v-else>
-            <p class="muted">{{ tr('分享后别人可以订阅，每次运行一次、结果发给所有订阅者。默认由订阅者平摊费用，管理员可以按能力调整。共享运行不会使用你保存的私人凭证。') }}</p>
+            <p class="muted">{{ tr('分享后别人可以订阅，每次运行一次、结果发给所有订阅者。默认由订阅者平摊费用，管理员可以按能力调整。分享后，这个任务不再使用你的记忆和私人凭证；最近一次更新会作为样例公开。') }}</p>
             <div class="acts"><button class="btn sec" @click="openShare"><Icon name="share" :size="16" />{{ tr('分享') }}</button></div>
           </template>
         </div>
@@ -271,7 +286,10 @@ onMounted(() => load().catch((e) => toast(errText(e, tr('加载失败')))))
           <label>{{ tr('标题') }}<input v-model="share.title" class="field" maxlength="40"></label>
           <label>{{ tr('简介') }}<textarea v-model="share.description" class="field" rows="3" maxlength="300" :placeholder="tr('一两句话说明能得到什么')" /></label>
           <label>{{ tr('分类') }}<select v-model="share.category" class="field"><option v-for="c in cats" :key="c" :value="c">{{ sysText(c) }}</option></select></label>
-          <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">{{ tr('分享') }}</button></div>
+          <label v-if="paid">{{ tr('订阅价格（每次更新多少 token）') }}<input v-model="share.price" type="number" min="0" :max="paid.max" class="field">
+            <span class="hintline">{{ tr('填 0 表示不收费，费用按默认方式分担。收费时，模型费用由你付，订阅者付的 token 归你') }}{{ paid.fee ? tr('（平台抽成 {0}%）', paid.fee) : '' }}{{ tr('。手动运行不收费；涨价或改时间后，订阅者要重新确认。') }}</span></label>
+          <label class="check"><input v-model="share.allow_copy" type="checkbox">{{ tr('允许别人复制（会公开完整的提示词和技能内容）') }}</label>
+          <div class="acts"><button type="button" class="btn sec" @click="shareOpen = false">{{ t('cancel') }}</button><button class="btn pri">{{ task?.share_id ? t('save') : tr('分享') }}</button></div>
         </div>
       </form>
     </div>

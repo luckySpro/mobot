@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import SegNav from '../components/SegNav.vue'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
+import PublishForm from '../components/PublishForm.vue'
 import { get, post } from '../api'
 import { errText, fmtTokens, relTime, statusText, store, sysText, triggerText } from '../store'
 import { toast } from '../session'
@@ -28,6 +29,7 @@ const reviseFor = ref<number | null>(null)
 const reviseText = ref('')
 const reviseModel = ref('')
 const busy = ref(false)
+const shareFor = ref<number | null>(null)
 const pick = ref<number[]>([])
 
 async function load() {
@@ -163,6 +165,7 @@ const diffStat = computed(() => {
         <footer v-if="r.content || r.status !== 'running'">
           <button v-if="r.content" class="lnk" @click="toggle(r.id)">{{ open.has(r.id) ? tr('收起') : tr('展开全文') }}</button>
           <span class="sp" />
+          <button v-if="r.status === 'done' && r.content" class="lnk" @click="shareFor = r.id"><Icon name="share" :size="16" />{{ tr('分享') }}</button>
           <button v-if="r.content" class="lnk" @click="copy(r)"><Icon name="copy" :size="16" />{{ tr('复制') }}</button>
           <button v-if="r.content" class="lnk" :class="{ on: pick.includes(r.id) }" @click="togglePick(r)">{{ pick.includes(r.id) ? tr('已选对比') : tr('对比') }}</button>
           <button v-if="r.status === 'done' && r.content" class="lnk" @click="reviseFor = reviseFor === r.id ? null : r.id"><Icon name="edit" :size="16" />{{ tr('改一改') }}</button>
@@ -189,6 +192,7 @@ const diffStat = computed(() => {
         </div>
       </article>
     </div></div>
+    <PublishForm v-if="shareFor" :key="shareFor" :source="{ source: 'run', id: shareFor }" @close="shareFor = null" @done="shareFor = null" />
   </div>
 </template>
 

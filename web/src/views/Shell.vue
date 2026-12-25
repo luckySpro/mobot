@@ -17,7 +17,7 @@ const isHome = computed(() => route.name === 'home')
 const TABS = [
   { name: 'home', icon: 'chat', label: tr('助手'), match: ['home'] },
   { name: 'results', icon: 'box', label: tr('结果'), match: ['results', 'tasks'] },
-  { name: 'discover', icon: 'compass', label: t('discover'), match: ['discover'] },
+  { name: 'discover', icon: 'compass', label: t('discover'), match: ['discover', 'share', 'post'] },
 ]
 const showTabs = computed(() => TABS.some((x) => x.match.includes(String(route.name))))
 const initial = computed(() => (session.user?.display_name || session.user?.username || '?').slice(0, 1).toUpperCase())
@@ -28,8 +28,9 @@ const activeId = computed(() => {
   return store.convs.find((c) => c.id === topicId.value)?.assistant_id ?? null
 })
 const subs = computed(() => store.convs.filter((c) => c.assistant_id == null))
-/** 换页时重建页面；打开或关闭助手表单不算换页。 */
+/** 换页时重建页面；打开或关闭助手表单、发现页里换筛选不算换页。 */
 const pageKey = computed(() => {
+  if (route.name === 'discover') return route.path
   const { form: _, ...q } = route.query
   return route.path + JSON.stringify(q)
 })

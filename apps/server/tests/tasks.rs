@@ -1448,6 +1448,18 @@ async fn posts_are_reviewed_snapshots() {
     assert_eq!(s, StatusCode::CREATED, "{p}");
     assert!(p["share_id"].is_i64(), "同时开放了订阅：{p}");
     assert_eq!(post(&body).await.0, StatusCode::CONFLICT);
+    let (_, sh) = t
+        .call(
+            "GET",
+            &format!("/api/shares/{}", p["share_id"]),
+            Some(&bob),
+            None,
+        )
+        .await;
+    assert_eq!(
+        sh["sample"], "改过的正文 100% 独家",
+        "样例用公开的作品，不用原文"
+    );
     let url = format!("/api/posts/{}", p["id"]);
 
     // 搜索正文；百分号按原样匹配。

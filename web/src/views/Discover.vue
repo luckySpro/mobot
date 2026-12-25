@@ -1,228 +1,209 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import Mascot from '../components/Mascot.vue'
-import { get, post, put } from '../api'
-import { errText, fmtTokens, loadConvs, schedText, store, sysText } from '../store'
-import { session, toast } from '../session'
-import { payLabel, t, tr } from '../i18n'
+import PostCard from '../components/PostCard.vue'
+import ShareCard from '../components/ShareCard.vue'
+import { del, get, post } from '../api'
+import { errText, sysText } from '../store'
+import { toast } from '../session'
+import { mascotOf, perHead } from '../share'
+import { tr } from '../i18n'
 import type { DiscoverPage } from '../api/types/DiscoverPage'
-import type { Share } from '../api/types/Share'
-import type { Conversation } from '../api/types/Conversation'
-import type { Task } from '../api/types/Task'
+import type { Post } from '../api/types/Post'
 
+type Tab = 'all' | 'subs' | 'posts' | 'mine'
+const route = useRoute()
 const router = useRouter()
 const page = ref<DiscoverPage | null>(null)
-const cat = ref(tr('全部'))
-const pays = ref<Set<string>>(new Set(['platform', 'split', 'owner']))
-const sort = ref<'hot' | 'new' | 'cheap'>('hot')
-const q = ref('')
-const isAdmin = computed(() => session.user?.role === 'admin')
-const name = computed(() => session.user?.display_name || session.user?.username || '')
-const greeting = computed(() => {
-  const h = new Date().getHours()
-  return h < 5 ? tr('夜深了') : h < 11 ? tr('早上好') : h < 13 ? tr('中午好') : h < 18 ? tr('下午好') : tr('晚上好')
-})
-const mascots = ['yun', 'yin', 'ye', 'zi', 'mo']
-const mascotFor = (s: Share) => mascots[(page.value?.categories.indexOf(s.category) ?? 0) % mascots.length] || 'mo'
+const failed = ref(false)
+const q = ref(String(route.query.q ?? ''))
+/** 筛选都放在地址里：看完详情返回时还在原来的位置，也能把筛好的页面发给别人。 */
+const tab = computed<Tab>(() => (['subs', 'posts', 'mine'].includes(String(route.query.tab)) ? (route.query.tab as Tab) : 'all'))
+const cat = computed(() => String(route.query.cat ?? ''))
+const by = computed(() => Number(route.query.by) || 0)
+const fee = computed(() => String(route.query.fee ?? ''))
+const sort = computed(() => String(route.query.sort ?? 'hot'))
+const tabs: { id: Tab; label: string }[] = [
+  { id: 'all', label: tr('推荐') },
+  { id: 'subs', label: tr('订阅') },
+  { id: 'posts', label: tr('作品') },
+  { id: 'mine', label: tr('我的') },
+]
+function go(x: Record<string, string>) {
+  const query = Object.fromEntries(Object.entries({ ...route.query, ...x }).filter(([, v]) => v))
+  router.replace({ query })
+}
 
+let seq = 0
 async function load() {
-  page.value = await get<DiscoverPage>('/discover')
+  const n = ++seq
+  try {
+    const d = await get<DiscoverPage>(`/discover?q=${encodeURIComponent(q.value.trim())}`)
+    if (n !== seq) return
+    page.value = d
+    failed.value = false
+  } catch (e) {
+    if (n !== seq) return
+    failed.value = !page.value
+    toast(errText(e, tr('加载失败')))
+  }
 }
-onMounted(() => {
-  load().catch(() => toast(tr('加载失败')))
-  if (!store.convsLoaded) loadConvs().catch(() => {})
+onMounted(load)
+let timer: number | undefined
+watch(q, () => {
+  clearTimeout(timer)
+  timer = window.setTimeout(() => {
+    go({ q: q.value.trim() })
+    load()
+  }, 250)
 })
+onUnmounted(() => clearTimeout(timer))
 
-/** 订阅一次每人大约要花多少：按出钱方式估算。 */
-function perHead(s: Share): number | null {
-  if (s.avg_cost == null) return null
-  if (s.pay_mode === 'platform') return 0
-  if (s.pay_mode === 'owner') return s.mine ? s.avg_cost : 0
-  const n = s.subscribers + 1 + (s.subscribed || s.mine ? 0 : 1)
-  return Math.ceil(s.avg_cost / n)
-}
+const searching = computed(() => !!String(route.query.q ?? ''))
+const inScope = (x: { category: string; owner_id: number }) => (!cat.value || x.category === cat.value) && (!by.value || x.owner_id === by.value)
+const subs = computed(() => {
+  const xs = (page.value?.items ?? []).filter((s) => inScope(s) && (!fee.value || (perHead(s) === 0 && !(s.mine && s.pay_mode === 'paid'))))
+  const cost = (n: number | null) => n ?? Number.MAX_SAFE_INTEGER
+  if (sort.value === 'new') return [...xs].sort((a, b) => b.id - a.id)
+  if (sort.value === 'cheap') return [...xs].sort((a, b) => cost(perHead(a)) - cost(perHead(b)))
+  return [...xs].sort((a, b) => b.subscribers - a.subscribers || b.id - a.id)
+})
+const posts = computed(() => {
+  const xs = (page.value?.posts ?? []).filter(inScope)
+  return sort.value === 'new' ? [...xs].sort((a, b) => b.id - a.id) : [...xs].sort((a, b) => b.saves - a.saves || b.id - a.id)
+})
+const fresh = computed(() => [...posts.value].sort((a, b) => b.id - a.id))
+const author = computed(() => [...(page.value?.items ?? []), ...(page.value?.posts ?? [])].find((x) => x.owner_id === by.value)?.owner)
 const counts = computed(() => {
   const m: Record<string, number> = {}
-  for (const s of page.value?.items ?? []) m[s.category] = (m[s.category] ?? 0) + 1
+  const d = page.value
+  if (tab.value !== 'posts') for (const s of d?.items ?? []) m[s.category] = (m[s.category] ?? 0) + 1
+  if (tab.value !== 'subs') for (const s of d?.posts ?? []) m[s.category] = (m[s.category] ?? 0) + 1
   return m
 })
-const shown = computed(() => {
-  let xs = (page.value?.items ?? []).filter((s) => (cat.value === tr('全部') || s.category === cat.value) && pays.value.has(s.pay_mode))
-  const kw = q.value.trim().toLowerCase()
-  if (kw) xs = xs.filter((s) => (s.title + s.description + s.owner).toLowerCase().includes(kw))
-  const cost = (s: Share) => perHead(s) ?? Number.MAX_SAFE_INTEGER
-  return [...xs].sort((a, b) =>
-    sort.value === 'hot' ? b.subscribers - a.subscribers : sort.value === 'new' ? b.created_at.localeCompare(a.created_at) : cost(a) - cost(b),
-  )
+const mine = computed(() => {
+  const d = page.value
+  return [
+    { t: tr('我订阅的'), subs: d?.items.filter((s) => s.subscribed) ?? [], posts: [] as Post[], none: tr('还没有订阅。订阅后，每次更新会自动发给你。') },
+    { t: tr('我收藏的'), subs: [], posts: d?.posts.filter((p) => p.saved) ?? [], none: tr('看到有用的作品，点书签就会留在这里。') },
+    { t: tr('我分享的'), subs: d?.items.filter((s) => s.mine) ?? [], posts: d?.posts.filter((p) => p.mine) ?? [], none: tr('在“结果”或对话里点“分享”，就能把内容发布到这里。') },
+  ]
 })
-function togglePay(p: string) {
-  const s = new Set(pays.value)
-  if (s.has(p) && s.size > 1) s.delete(p)
-  else s.add(p)
-  pays.value = s
+const narrowed = computed(() => !!(searching.value || cat.value || by.value || fee.value))
+function clear() {
+  q.value = ''
+  router.replace({ query: tab.value === 'all' ? {} : { tab: tab.value } })
 }
 
-async function subscribe(s: Share) {
+async function save(p: Post) {
   try {
-    const c = await post<Conversation>(`/shares/${s.id}/subscribe`)
-    await loadConvs()
-    toast(tr('已订阅“{0}”', s.title))
-    router.push({ name: 'chat', params: { id: c.id } })
+    if (p.saved) await del(`/posts/${p.id}/save`)
+    else await post(`/posts/${p.id}/save`)
+    p.saves += p.saved ? -1 : 1
+    p.saved = !p.saved
   } catch (e) {
-    toast(errText(e, tr('订阅失败')))
-  }
-}
-function openSub(s: Share) {
-  const c = store.convs.find((x) => x.share_id === s.id)
-  if (c) router.push({ name: 'chat', params: { id: c.id } })
-}
-async function copy(s: Share) {
-  try {
-    const x = await post<Task>(`/shares/${s.id}/copy`)
-    loadConvs()
-    toast(tr('已复制成新助手，任务默认暂停，改好后记得启用'))
-    router.push({ name: 'assistant', params: { id: x.assistant_id } })
-  } catch (e) {
-    toast(errText(e, tr('复制失败')))
-  }
-}
-async function adminSet(s: Share, payMode: string | null, enabled: boolean) {
-  try {
-    const x = await put<Share>(`/admin/shares/${s.id}`, { pay_mode: payMode, enabled, category: null })
-    Object.assign(s, x)
-    toast(tr('已更新'))
-  } catch (e) {
-    toast(errText(e, tr('更新失败')))
+    toast(errText(e))
   }
 }
 </script>
 
 <template>
-  <div class="page disc">
-    <div class="sky" aria-hidden="true">
-      <svg viewBox="0 0 400 220" preserveAspectRatio="xMidYMax slice">
-        <path class="m1" d="M0 170 L40 140 L75 158 L120 108 L170 150 L205 128 L250 160 L300 112 L345 150 L400 126 V220 H0Z" />
-        <path class="m2" d="M0 196 L55 168 L110 186 L160 160 L215 188 L270 166 L330 190 L400 170 V220 H0Z" />
-      </svg>
-      <span class="moon" />
-    </div>
-    <div class="bar">
-      <span class="sp" />
-      <RouterLink :to="{ name: 'tasks' }" class="btn sec"><Icon name="share" :size="16" />{{ tr('分享我的任务') }}</RouterLink>
-    </div>
+  <div class="page">
     <div class="scroll">
-      <header class="hello">
-        <h1>{{ tr('{0}，{1}', greeting, name) }}</h1>
-        <p>{{ tr('订阅别人分享的能力，到点自动收到结果；同一次运行发给所有人，不重复花算力。') }}</p>
-      </header>
-      <div class="dcats">
-        <button :class="{ on: cat === tr('全部') }" @click="cat = tr('全部')">{{ tr('全部') }} <small>{{ page?.items.length ?? 0 }}</small></button>
-        <button v-for="c in page?.categories ?? []" :key="c" :class="{ on: cat === c }" @click="cat = c">{{ sysText(c) }} <small>{{ counts[c] ?? 0 }}</small></button>
+      <div class="top">
+        <h1>{{ tr('发现') }}</h1>
+        <RouterLink :to="{ name: 'results' }" class="btn sec"><Icon name="share" :size="16" />{{ tr('分享我的结果') }}</RouterLink>
       </div>
-      <div class="dtools">
-        <button v-for="p in ['platform', 'split', 'owner']" :key="p" class="pay" :data-pay="p" :class="{ off: !pays.has(p) }" @click="togglePay(p)">{{ payLabel(p) }}</button>
-        <span class="sp" />
-        <div class="seg">
-          <button :class="{ on: sort === 'hot' }" @click="sort = 'hot'">{{ tr('最热') }}</button>
-          <button :class="{ on: sort === 'new' }" @click="sort = 'new'">{{ tr('最新') }}</button>
-          <button :class="{ on: sort === 'cheap' }" @click="sort = 'cheap'">{{ tr('最省') }}</button>
+      <div class="stick">
+        <label class="find"><Icon name="search" :size="20" /><input v-model="q" type="search" enterkeyhint="search" :placeholder="tr('想找什么？试试 新闻、汇率、论文')" :aria-label="tr('搜索发现')">
+          <button v-if="q" type="button" :aria-label="tr('清空')" @click="q = ''"><Icon name="close" :size="16" /></button></label>
+        <nav class="tabs">
+          <button v-for="x in tabs" :key="x.id" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" @click="go({ tab: x.id === 'all' ? '' : x.id })">{{ x.label }}</button>
+        </nav>
+      </div>
+
+      <p v-if="failed" class="empty">{{ tr('加载失败') }} <button class="lnk" @click="load">{{ tr('重试') }}</button></p>
+      <p v-else-if="!page" class="empty">{{ tr('加载中…') }}</p>
+      <template v-else-if="tab === 'mine'">
+        <section v-for="g in mine" :key="g.t">
+          <div class="sh"><h2>{{ g.t }}</h2></div>
+          <div v-if="g.subs.length + g.posts.length" class="cards">
+            <ShareCard v-for="s in g.subs" :key="`s${s.id}`" :s="s" :cats="page.categories" />
+            <PostCard v-for="p in g.posts" :key="`p${p.id}`" :p="p" @save="save(p)" />
+          </div>
+          <p v-else class="muted none">{{ searching ? tr('没有找到') : g.none }}</p>
+        </section>
+      </template>
+      <template v-else>
+        <div class="chips">
+          <button :class="{ on: !cat }" @click="go({ cat: '' })">{{ tr('全部') }}</button>
+          <button v-for="c in page.categories" :key="c" :class="{ on: cat === c }" @click="go({ cat: cat === c ? '' : c })">
+            <Mascot :name="mascotOf(c, page.categories)" :size="20" />{{ sysText(c) }}<small v-if="counts[c]">{{ counts[c] }}</small></button>
         </div>
-      </div>
-      <div class="searchrow"><Icon name="search" :size="18" /><input v-model="q" :placeholder="t('search')" :aria-label="tr('搜索能力')"></div>
-      <p v-if="!page" class="empty">{{ tr('加载中…') }}</p>
-      <div v-else-if="!shown.length" class="empty">
-        <p>{{ page.items.length ? tr('没有符合条件的能力') : tr('还没有人分享能力。') }}</p>
-        <p v-if="!page.items.length" class="muted">{{ tr('在“定时任务”里打开一个任务，点“分享”，它就会出现在这里。') }}</p>
-      </div>
-      <div class="shares">
-        <article v-for="s in shown" :key="s.id" class="share" :data-pay="s.pay_mode" :class="{ off: !s.enabled }">
-          <div class="sh">
-            <Mascot :name="mascotFor(s)" :size="44" />
-            <div class="t"><div class="n">{{ s.title }}</div><div class="by">{{ s.owner }} · {{ schedText(s.schedule_text) }}</div></div>
-            <span class="cat">{{ sysText(s.category) }}</span>
-          </div>
-          <p v-if="s.description">{{ s.description }}</p>
-          <div class="sf">
-            <span class="pay">{{ payLabel(s.pay_mode) }}</span>
-            <span class="cost">
-              <template v-if="perHead(s) === 0"><b>{{ tr('免费') }}</b></template>
-              <template v-else-if="perHead(s) != null">{{ tr('约') }} <b>{{ fmtTokens(perHead(s)!) }}</b> {{ tr('token/次') }}</template>
-              <template v-else>{{ tr('还没运行过') }}</template>
-              · {{ s.subscribers }} {{ tr('人订阅') }}
-            </span>
-            <button v-if="s.mine" class="sub done" @click="router.push({ name: 'task', params: { id: s.task_id } })">{{ tr('我的') }}</button>
-            <button v-else-if="s.subscribed" class="sub done" @click="openSub(s)">{{ tr('已订阅') }}</button>
-            <button v-else class="sub" :disabled="!s.enabled" @click="subscribe(s)">{{ tr('订阅') }}</button>
-          </div>
-          <div class="ops">
-            <button v-if="!s.mine" class="lnk" @click="copy(s)"><Icon name="copy" :size="14" />{{ tr('复制成我的助手') }}</button>
-            <template v-if="isAdmin">
-              <span class="sp" />
-              <select class="mini" :value="s.pay_mode_override ? s.pay_mode : ''" :aria-label="tr('出钱方式')" @change="adminSet(s, ($event.target as HTMLSelectElement).value || null, s.enabled)">
-                <option value="">{{ tr('跟随默认（{0}）', payLabel(page?.default_pay_mode)) }}</option>
-                <option value="split">{{ payLabel('split') }}</option>
-                <option value="owner">{{ payLabel('owner') }}</option>
-                <option value="platform">{{ payLabel('platform') }}</option>
-              </select>
-              <button class="lnk" @click="adminSet(s, s.pay_mode_override ? s.pay_mode : null, !s.enabled)">{{ s.enabled ? tr('下架') : tr('上架') }}</button>
-            </template>
-          </div>
-        </article>
-      </div>
+        <div v-if="by || tab !== 'all'" class="tools">
+          <button v-if="by" class="chip" @click="go({ by: '' })">{{ tr('作者：{0}', author ?? '') }}<Icon name="close" :size="14" /></button>
+          <button v-if="tab === 'subs'" class="chip" :class="{ on: fee }" :aria-pressed="!!fee" @click="go({ fee: fee ? '' : 'free' })">{{ tr('只看免费') }}</button>
+          <span class="sp" />
+          <select v-if="tab !== 'all'" class="field sort" :value="sort" :aria-label="tr('排序')" @change="go({ sort: ($event.target as HTMLSelectElement).value })">
+            <option value="hot">{{ tab === 'subs' ? tr('最多订阅') : tr('最多收藏') }}</option>
+            <option value="new">{{ tr('最新') }}</option>
+            <option v-if="tab === 'subs'" value="cheap">{{ tr('最省 token') }}</option>
+          </select>
+        </div>
+
+        <section v-if="tab !== 'posts' && subs.length">
+          <div v-if="tab === 'all'" class="sh"><h2>{{ narrowed ? tr('订阅') : tr('大家在订') }}</h2><button v-if="subs.length > 4" class="lnk" @click="go({ tab: 'subs' })">{{ tr('全部 {0} 个', subs.length) }}<Icon name="right" :size="14" /></button></div>
+          <div class="cards"><ShareCard v-for="s in tab === 'all' ? subs.slice(0, 4) : subs" :key="s.id" :s="s" :cats="page.categories" /></div>
+        </section>
+        <section v-if="tab !== 'subs' && posts.length">
+          <div v-if="tab === 'all'" class="sh"><h2>{{ narrowed ? tr('作品') : tr('最新作品') }}</h2><button v-if="posts.length > 6" class="lnk" @click="go({ tab: 'posts' })">{{ tr('全部 {0} 个', posts.length) }}<Icon name="right" :size="14" /></button></div>
+          <div class="cards"><PostCard v-for="p in tab === 'all' ? fresh.slice(0, 6) : posts" :key="p.id" :p="p" @save="save(p)" /></div>
+        </section>
+        <div v-if="!(tab !== 'posts' && subs.length) && !(tab !== 'subs' && posts.length)" class="empty">
+          <template v-if="narrowed">
+            <p>{{ tr('没有符合条件的内容') }}</p>
+            <button class="btn sec" @click="clear">{{ tr('清除筛选') }}</button>
+          </template>
+          <template v-else>
+            <p>{{ tr('还没有人分享。') }}</p>
+            <p class="muted">{{ tr('在“结果”或对话里点“分享”，就能把内容发布到这里。') }}</p>
+          </template>
+        </div>
+      </template>
     </div>
   </div>
 </template>
 
 <style scoped>
-.disc { position:relative; overflow:hidden; }
-.sky { position:absolute; inset:0 0 auto 0; height:260px; pointer-events:none; background:radial-gradient(120% 80% at 80% 0%, var(--accent-soft), transparent 70%); }
-.sky svg { position:absolute; left:0; right:0; bottom:0; width:100%; height:130px; }
-.sky .m1 { fill:var(--accent); opacity:.07; }
-.sky .m2 { fill:var(--accent); opacity:.11; }
-.sky::after { content:""; position:absolute; inset:auto 0 0 0; height:60px; background:linear-gradient(transparent,var(--bg)); }
-.moon { position:absolute; top:58px; right:48px; width:42px; height:42px; border-radius:50%; background:radial-gradient(circle at 35% 35%, #FFFEF8, #F8C471 70%); opacity:.55; box-shadow:0 0 40px 8px rgba(248,196,113,.18); }
-:root:not([data-theme="dark"]) .moon { background:radial-gradient(circle at 35% 35%, #fff, #EF82A0 75%); opacity:.35; }
-@media (min-width:900px) { .bar .back { display:none; } }
-.bar { position:relative; z-index:2; padding:calc(12px + var(--sat)) 16px 0; display:flex; align-items:center; gap:8px; }
-.bar .sp { flex:1; }
-.round.sm { color:var(--text-2); }
-.scroll { flex:1; overflow:auto; position:relative; z-index:1; padding:0 16px calc(60px + var(--sab)); }
-.scroll > * { max-width:860px; margin-left:auto; margin-right:auto; }
-.hello { padding:10px 6px 4px; }
-.hello h1 { font-family:"Noto Serif SC","Songti SC","STSong",serif; font-size:26px; font-weight:700; letter-spacing:1px; line-height:1.25; }
-.hello p { color:var(--text-3); margin-top:6px; font-size:14px; }
-.dcats { display:flex; gap:8px; overflow-x:auto; padding:12px 0 10px; scrollbar-width:none; }
-.dcats button { flex:none; display:inline-flex; align-items:center; gap:6px; padding:7px 14px; border-radius:16px; background:var(--raise); color:var(--text-2); font-size:14px; }
-.dcats button small { font-size:11px; color:var(--text-3); }
-.dcats button.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
-.dcats button.on small { color:var(--on-accent); opacity:.75; }
-.dtools { display:flex; gap:8px; align-items:center; padding-bottom:10px; flex-wrap:wrap; }
-.dtools .pay { cursor:pointer; line-height:26px; padding:0 10px; font-size:12px; border:1px solid transparent; }
-.dtools .pay.off { background:transparent; border-color:var(--line); color:var(--text-3); }
-.dtools .pay.off::before { background:var(--text-3); }
-.dtools .sp { flex:1; }
-.searchrow { display:flex; align-items:center; gap:8px; height:40px; padding:0 14px; border-radius:12px; background:var(--raise); color:var(--text-3); margin-bottom:14px; }
-.searchrow input { flex:1; min-width:0; background:none; border:0; outline:none; color:var(--text); }
-.shares { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
-@media (min-width:640px) { .shares { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-.share { background:var(--surface); border:1px solid var(--line); border-bottom:4px solid var(--p); border-radius:18px; padding:14px; display:flex; flex-direction:column; gap:10px; min-width:0; }
-.share.off { opacity:.6; }
-.sh { display:flex; gap:12px; align-items:center; }
-.sh .t { flex:1; min-width:0; }
-.sh .n { font-weight:600; }
-.sh .by { font-size:12px; color:var(--text-3); }
-.cat { font-size:11px; color:var(--text-3); border:1px solid var(--line); border-radius:6px; padding:0 6px; white-space:nowrap; }
-.share p { font-size:13px; color:var(--text-2); overflow-wrap:anywhere; }
-.sf { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:var(--text-3); }
-.sf .cost { flex:1 1 130px; min-width:0; }
-.sf .cost b { color:var(--text); font-weight:600; }
-.sub { height:32px; padding:0 14px; border-radius:10px; background:var(--p); color:var(--bg); font-weight:600; font-size:13px; flex:none; margin-left:auto; }
-.sub.done { background:var(--pb); color:var(--p); }
-.ops { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-.ops .sp { flex:1; }
-.lnk { display:inline-flex; gap:4px; align-items:center; font-size:12px; color:var(--text-3); }
-.mini { height:28px; border-radius:8px; background:var(--raise); border:0; color:var(--text-2); font-size:12px; padding:0 6px; max-width:100%; }
-.empty p + p { margin-top:4px; font-size:13px; }
+.scroll { flex:1; overflow:auto; padding:0 16px calc(90px + var(--sab)); }
+.scroll > * { max-width:920px; margin-left:auto; margin-right:auto; }
+.top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:calc(16px + var(--sat)) 0 10px; }
+h1 { font-size:24px; font-weight:700; }
+.stick { position:sticky; top:0; z-index:3; background:var(--bg); padding:6px 0 8px; }
+.find { display:flex; align-items:center; gap:10px; height:48px; padding:0 6px 0 16px; border-radius:16px; background:var(--surface); border:1px solid var(--line); color:var(--text-3); }
+.find:focus-within { border-color:var(--accent); }
+.find input { flex:1; min-width:0; height:100%; background:none; border:0; outline:none; color:var(--text); font-size:15px; }
+.find input::-webkit-search-cancel-button { display:none; }
+.find button { width:36px; height:36px; display:grid; place-items:center; color:var(--text-3); }
+.tabs { display:flex; gap:20px; margin-top:8px; border-bottom:1px solid var(--line); }
+.tabs button { padding:9px 2px; font-size:15px; color:var(--text-2); border-bottom:2px solid transparent; margin-bottom:-1px; }
+.tabs button.on { color:var(--text); font-weight:600; border-color:var(--accent); }
+.chips { display:flex; gap:8px; overflow-x:auto; padding:10px 0 4px; scrollbar-width:none; }
+.chips button, .chip { flex:none; display:inline-flex; align-items:center; gap:6px; height:36px; padding:0 13px; border-radius:18px; background:var(--raise); color:var(--text-2); font-size:14px; }
+.chips small { font-size:11px; color:var(--text-3); }
+.chips .on, .chip.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+.chips .on small { color:inherit; opacity:.75; }
+.tools { display:flex; gap:8px; align-items:center; padding-top:8px; }
+.sp { flex:1; }
+.sort { width:auto; height:36px; font-size:13px; }
+section { margin-top:14px; }
+.sh { display:flex; align-items:center; justify-content:space-between; margin:6px 2px 10px; }
+h2 { font-size:16px; font-weight:600; }
+.lnk { display:inline-flex; align-items:center; gap:2px; font-size:13px; color:var(--accent); }
+.cards { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+@media (min-width:640px) { .cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.none { font-size:13px; padding:4px 2px 10px; }
+.empty .btn { margin-top:12px; }
 </style>

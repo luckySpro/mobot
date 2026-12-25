@@ -167,9 +167,24 @@ pub async fn detail(state: &AppState, user: &CurrentUser, id: i64) -> AppResult<
     } else {
         usize::MAX
     };
-    s.sample = public_run(state, &r)
-        .await?
-        .map(|x| x.content.chars().take(limit).collect());
+    let sample = match public_run(state, &r).await? {
+        Some(x) => Some(x.content),
+        // 分享后还没更新过，就用这个任务已经公开的作品。
+        None => {
+            #[derive(FromQueryResult)]
+            struct P {
+                content: String,
+            }
+            let p: Option<P> = one(
+                &state.db.read,
+                "SELECT content FROM posts WHERE task_id = ? AND enabled = 1 ORDER BY id DESC LIMIT 1",
+                vec![r.task_id.into()],
+            )
+            .await?;
+            p.map(|p| p.content)
+        }
+    };
+    s.sample = sample.map(|x| x.chars().take(limit).collect());
     Ok(s)
 }
 

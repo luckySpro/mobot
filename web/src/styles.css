@@ -73,6 +73,7 @@ a { color:var(--accent); }
 :root[data-theme="dark"] { --pay-platform:#7BC092; --pay-platform-bg:#1A3B2E; --pay-split:#63BBD0; --pay-split-bg:#1A3E72; --pay-owner:#F7B7C5; --pay-owner-bg:#310F1B; }
 [data-pay="platform"] { --p:var(--pay-platform); --pb:var(--pay-platform-bg); }
 [data-pay="split"] { --p:var(--pay-split); --pb:var(--pay-split-bg); }
+[data-pay="paid"] { --p:var(--warn); --pb:var(--warn-bg); }
 [data-pay="owner"] { --p:var(--pay-owner); --pb:var(--pay-owner-bg); }
 .pay { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; color:var(--p); background:var(--pb); border-radius:6px; padding:0 7px; line-height:20px; white-space:nowrap; }
 .pay::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--p); }
