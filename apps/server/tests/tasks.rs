@@ -1549,11 +1549,20 @@ async fn paid_subscriptions_need_the_switch_and_consent() {
             "POST",
             &format!("{url}/subscribe"),
             Some(&bob),
-            Some(json!({"price": 400})),
+            Some(json!({"price": 400, "schedule_text": share["schedule_text"]})),
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{conv}");
     assert_eq!(conv["pay_mode"], "paid");
+    let (s, v) = t
+        .call(
+            "POST",
+            &format!("{url}/accept"),
+            Some(&bob),
+            Some(json!({"price": 400, "schedule_text": "每 1 分钟"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "频率和看到的不一样：{v}");
     let conv = conv["id"].as_i64().unwrap();
     assert_eq!(t.balance(&bob).await, 1_000_000, "订阅当下不扣");
 
@@ -1585,6 +1594,24 @@ async fn paid_subscriptions_need_the_switch_and_consent() {
     assert_eq!(u["recent"][1]["kind"], "earn", "{u}");
     assert_eq!(u["total_granted"], 1_000_000, "收入不算赠送");
 
+    // 对订阅内容追问的回答会复述别人的付费内容，不能再发布。
+    sql::exec(
+        &t.state.db.write,
+        "INSERT INTO messages (id, conversation_id, role, content, status, private_use, created_at) VALUES (9001, ?, 'assistant', '复述', 'done', '', '')",
+        vec![conv.into()],
+    )
+    .await
+    .unwrap();
+    let (s, _) = t
+        .call(
+            "POST",
+            "/api/posts/draft",
+            Some(&bob),
+            Some(json!({"source": "message", "id": 9001})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
     // 涨价后没确认就不发也不扣，只问一次。
     input["price"] = json!(500);
     t.call("PUT", &url, Some(&alice), Some(input)).await;
@@ -1605,7 +1632,7 @@ async fn paid_subscriptions_need_the_switch_and_consent() {
             "POST",
             &format!("{url}/accept"),
             Some(&bob),
-            Some(json!({"price": price})),
+            Some(json!({"price": price, "schedule_text": share["schedule_text"]})),
         )
         .await
     };

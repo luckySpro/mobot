@@ -37,10 +37,10 @@ function go(x: Record<string, string>) {
 }
 
 let seq = 0
-async function load() {
+async function load(text = String(route.query.q ?? '')) {
   const n = ++seq
   try {
-    const d = await get<DiscoverPage>(`/discover?q=${encodeURIComponent(q.value.trim())}`)
+    const d = await get<DiscoverPage>(`/discover?q=${encodeURIComponent(text)}`)
     if (n !== seq) return
     page.value = d
     failed.value = false
@@ -50,14 +50,20 @@ async function load() {
     toast(errText(e, tr('加载失败')))
   }
 }
-onMounted(load)
+onMounted(() => load())
 let timer: number | undefined
-watch(q, () => {
+function search(wait = 0) {
   clearTimeout(timer)
   timer = window.setTimeout(() => {
+    timer = undefined
     go({ q: q.value.trim() })
-    load()
-  }, 250)
+  }, wait)
+}
+/** 以地址为准取结果：打字、清除、浏览器前进后退都走这里；还在打字时不改输入框。 */
+watch(() => String(route.query.q ?? ''), (v) => {
+  if (route.name !== 'discover') return
+  if (!timer && q.value.trim() !== v) q.value = v
+  load(v)
 })
 onUnmounted(() => clearTimeout(timer))
 
@@ -93,6 +99,8 @@ const mine = computed(() => {
 })
 const narrowed = computed(() => !!(searching.value || cat.value || by.value || fee.value))
 function clear() {
+  clearTimeout(timer)
+  timer = undefined
   q.value = ''
   router.replace({ query: tab.value === 'all' ? {} : { tab: tab.value } })
 }
@@ -117,14 +125,14 @@ async function save(p: Post) {
         <RouterLink :to="{ name: 'results' }" class="btn sec"><Icon name="share" :size="16" />{{ tr('分享我的结果') }}</RouterLink>
       </div>
       <div class="stick">
-        <label class="find"><Icon name="search" :size="20" /><input v-model="q" type="search" enterkeyhint="search" :placeholder="tr('想找什么？试试 新闻、汇率、论文')" :aria-label="tr('搜索发现')">
-          <button v-if="q" type="button" :aria-label="tr('清空')" @click="q = ''"><Icon name="close" :size="16" /></button></label>
+        <label class="find"><Icon name="search" :size="20" /><input v-model="q" type="search" @input="search(250)" enterkeyhint="search" :placeholder="tr('想找什么？试试 新闻、汇率、论文')" :aria-label="tr('搜索发现')">
+          <button v-if="q" type="button" :aria-label="tr('清空')" @click="q = ''; search()"><Icon name="close" :size="16" /></button></label>
         <nav class="tabs">
           <button v-for="x in tabs" :key="x.id" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" @click="go({ tab: x.id === 'all' ? '' : x.id })">{{ x.label }}</button>
         </nav>
       </div>
 
-      <p v-if="failed" class="empty">{{ tr('加载失败') }} <button class="lnk" @click="load">{{ tr('重试') }}</button></p>
+      <p v-if="failed" class="empty">{{ tr('加载失败') }} <button class="lnk" @click="load()">{{ tr('重试') }}</button></p>
       <p v-else-if="!page" class="empty">{{ tr('加载中…') }}</p>
       <template v-else-if="tab === 'mine'">
         <section v-for="g in mine" :key="g.t">

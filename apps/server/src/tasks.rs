@@ -1302,8 +1302,8 @@ pub async fn revise(
     let txn = state.db.write.begin().await?;
     let msg = exec(
         &txn,
-        "INSERT INTO messages (conversation_id, role, content, status, model, key_source, input_tokens, output_tokens, charged, kind, run_id, created_at)
-         VALUES (?, 'assistant', ?, 'done', ?, ?, ?, ?, ?, 'result', ?, ?)",
+        "INSERT INTO messages (conversation_id, role, content, status, model, key_source, input_tokens, output_tokens, charged, kind, run_id, private_use, created_at)
+         VALUES (?, 'assistant', ?, 'done', ?, ?, ?, ?, ?, 'result', ?, (SELECT private_use FROM runs WHERE id = ?), ?)",
         vec![
             base.conversation_id.into(),
             c.text.clone().into(),
@@ -1312,6 +1312,7 @@ pub async fn revise(
             u.input.into(),
             u.output.into(),
             cost.into(),
+            new_id.into(),
             new_id.into(),
             now.clone().into(),
         ],
@@ -1388,8 +1389,9 @@ pub async fn restore(state: &AppState, user: &CurrentUser, run_id: i64) -> AppRe
     .await?;
     exec(
         &state.db.write,
-        "INSERT INTO messages (conversation_id, role, content, status, charged, kind, run_id, created_at) VALUES (?, 'assistant', ?, 'done', 0, 'result', ?, ?)",
-        vec![r.conversation_id.into(), r.content.into(), r.id.into(), sql::now().into()],
+        "INSERT INTO messages (conversation_id, role, content, status, charged, kind, run_id, private_use, created_at)
+         VALUES (?, 'assistant', ?, 'done', 0, 'result', ?, (SELECT private_use FROM runs WHERE id = ?), ?)",
+        vec![r.conversation_id.into(), r.content.into(), r.id.into(), r.id.into(), sql::now().into()],
     )
     .await?;
     Ok(())

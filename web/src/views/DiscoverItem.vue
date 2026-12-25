@@ -57,13 +57,13 @@ async function act(f: () => Promise<unknown>, fail = tr('操作失败')) {
   }
 }
 const subscribe = () => act(async () => {
-  const c = await post<Conversation>(`/shares/${id}/subscribe`, { price: s.value!.price })
+  const c = await post<Conversation>(`/shares/${id}/subscribe`, { price: s.value!.price, schedule_text: s.value!.schedule_text })
   await loadConvs().catch(() => {})
   toast(tr('已订阅“{0}”', s.value!.title))
   router.push({ name: 'chat', params: { id: c.id } })
 }, tr('订阅失败'))
 const accept = () => act(async () => {
-  s.value = await post<Share>(`/shares/${id}/accept`, { price: s.value!.price })
+  s.value = await post<Share>(`/shares/${id}/accept`, { price: s.value!.price, schedule_text: s.value!.schedule_text })
   toast(tr('已确认，下次更新会照常发给你'))
 })
 const openSub = () => act(async () => {

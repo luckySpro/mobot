@@ -565,6 +565,21 @@ impl Job {
                 let earlier_sql = format!(
                     "SELECT EXISTS (SELECT 1 FROM messages m WHERE ({TIMELINE}) AND m.id < ? AND m.private_use LIKE ?) AS v"
                 );
+                // 升级前的内容没有记录，跟着它说的话也按没有记录算。
+                let unknown = sql::scalar(
+                    &st.db.read,
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM messages m WHERE ({TIMELINE}) AND m.id < ? AND m.private_use IS NULL
+                           AND m.role = 'assistant' AND m.kind IN ('chat', 'result') AND m.status = 'done') AS v"
+                    ),
+                    [
+                        timeline_args(self.tools.conversation_id),
+                        vec![self.asst_id.into()],
+                    ]
+                    .concat(),
+                )
+                .await?
+                    > 0;
                 let earlier = |kind: &'static str| {
                     sql::scalar(
                         &st.db.read,
@@ -584,6 +599,7 @@ impl Job {
                     self.memory || earlier("memory").await? > 0,
                     used || earlier("credential").await? > 0,
                 );
+                let private = (!unknown || !private.is_empty()).then_some(private);
                 let txn = st.db.write.begin().await?;
                 let charged = quota::record_usage(
                     &txn,

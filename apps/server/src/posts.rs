@@ -134,7 +134,8 @@ struct Source {
     share_id: Option<i64>,
 }
 
-/// 只能取自己的成功结果，或自己对话里的回答；订阅收到的是别人的内容，不能再发布。
+/// 只能取自己的成功结果，或自己对话里的回答。订阅会话（没有助手）里是别人的内容，
+/// 追问的回答也可能复述它，都不能发布；取消或停止分享后仍然如此。
 async fn source(state: &AppState, me: i64, s: api::PostSource) -> AppResult<Source> {
     let r: Option<Source> = match s {
         api::PostSource::Run { id } => {
@@ -152,7 +153,8 @@ async fn source(state: &AppState, me: i64, s: api::PostSource) -> AppResult<Sour
                 &state.db.read,
                 "SELECT c.title, m.content, m.private_use, NULL AS task_id, NULL AS task_kind, NULL AS share_id
                  FROM messages m JOIN conversations c ON c.id = m.conversation_id
-                 WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant' AND m.kind = 'chat' AND m.status = 'done'",
+                 WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant' AND m.kind = 'chat' AND m.status = 'done'
+                   AND c.assistant_id IS NOT NULL",
                 vec![id.into(), me.into()],
             )
             .await?

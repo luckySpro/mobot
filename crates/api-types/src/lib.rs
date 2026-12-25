@@ -860,13 +860,16 @@ pub struct ShareInput {
     pub allow_copy: bool,
 }
 
-/// 订阅或重新确认时，带上界面上显示的价格：中途涨价就不会按没见过的价格扣。
+/// 订阅或重新确认时，带上界面上显示的价格和更新频率：中途变了就不会按没见过的条件扣。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SubscribeInput {
     #[serde(default)]
     #[ts(type = "number")]
     pub price: i64,
+    /// `Share.schedule_text` 原样带回。
+    #[serde(default)]
+    pub schedule_text: String,
 }
 
 /// 作品的来源：某次运行结果，或对话里的一条回答。

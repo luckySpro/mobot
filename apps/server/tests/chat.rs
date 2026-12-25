@@ -1095,3 +1095,36 @@ async fn tool_rounds_end_with_an_answer() {
         "{done}"
     );
 }
+
+#[tokio::test]
+async fn answers_after_unrecorded_content_stay_unrecorded() {
+    let t = setup().await;
+    let admin = t.login("admin", "admin-pass-123").await;
+    let alice = t.login("alice", "alice-pass-123").await;
+    t.provider(&admin, "openai", "ok", "1").await;
+    let conv = t.conversation(&alice).await;
+    let ask = async || {
+        let (_, ev) = t.send(&alice, conv, "你好").await;
+        let id = ev.last().expect("done").1["message"]["id"].clone();
+        let (s, d) = t
+            .call(
+                "POST",
+                "/api/posts/draft",
+                Some(&alice),
+                Some(json!({"source": "message", "id": id})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{d}");
+        d["private_use"].clone()
+    };
+    assert_eq!(ask().await, "");
+    // 升级前的回答没有记录，之后的回答可能复述它，发布时也要确认。
+    sql::exec(
+        &t.state.db.write,
+        "UPDATE messages SET private_use = NULL",
+        vec![],
+    )
+    .await
+    .expect("legacy");
+    assert_eq!(ask().await, Value::Null);
+}

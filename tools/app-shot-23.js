@@ -53,6 +53,16 @@ const base = process.argv[2], out = process.argv[3];
       await p.shot('discover-empty');
       await p.click('.empty .btn');
       await p.waitForSelector('.share');
+      // 浏览器后退到带搜索词的地址时，输入框和结果要一起变。
+      await p.evaluate(async () => {
+        const r = document.querySelector('#app').__vue_app__.config.globalProperties.$router;
+        await r.push('/discover?q=' + encodeURIComponent('蒸馏'));
+        await r.push('/discover');
+        r.back();
+      });
+      await p.waitForFunction(() => document.querySelector('.find input').value === '蒸馏' && document.querySelectorAll('.post').length === 1);
+      await p.click('.find button');
+      await p.waitForSelector('.share');
       await p.click('.tabs button:nth-child(2)');
       await p.click('.tools .chip');
       await p.click('.tools .chip');

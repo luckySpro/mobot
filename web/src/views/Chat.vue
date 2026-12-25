@@ -145,11 +145,13 @@ function meta(m: Message): string {
 }
 
 const shareSrc = ref<PostSource | null>(null)
-/** 能分享的内容：自己对话里的回答，和自己任务的结果；订阅收到的是别人的，不能再发布。 */
+/** 订阅会话不属于任何助手，里面是别人的内容，追问的回答也不能发布。 */
+const foreign = computed(() => !props.assistant && conv.value?.assistant_id == null)
+/** 能分享的内容：自己对话里的回答，和自己任务的结果。 */
 function shareable(m: Message): PostSource | null {
-  if (m.role !== 'assistant' || m.status !== 'done' || !m.content) return null
+  if (foreign.value || m.role !== 'assistant' || m.status !== 'done' || !m.content) return null
   if (m.kind === 'chat') return { source: 'message', id: m.id }
-  return m.kind === 'result' && m.run_id && !isSub.value ? { source: 'run', id: m.run_id } : null
+  return m.kind === 'result' && m.run_id ? { source: 'run', id: m.run_id } : null
 }
 function host(s: ChatStep) {
   try {

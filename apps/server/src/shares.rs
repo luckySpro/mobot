@@ -423,15 +423,16 @@ pub async fn admin_update(
 }
 
 /// 按现在的价格订阅或重新确认，返回同意的价格（不收费时为 0）。
-/// 界面显示的价格比现在低，说明中途涨了价，要让用户重新看过。
+/// 界面显示的价格更低，或频率不一样，说明中途变过，要让用户重新看过。
 async fn agree(state: &AppState, r: &Row, i: &api::SubscribeInput) -> AppResult<i64> {
     let rules = PayRules::load(state).await?;
     if rules.mode(r.pay_mode.as_deref(), r.price) != "paid" {
         return Ok(0);
     }
-    if i.price < r.price {
+    let schedule = tasks::describe(&r.schedule);
+    if i.price < r.price || i.schedule_text != schedule {
         return Err(AppError::Conflict(format!(
-            "现在每次更新要付 {} token，请刷新后重新确认",
+            "现在是 {schedule}，每次更新 {} token，请看过后重新确认",
             r.price
         )));
     }
@@ -504,8 +505,8 @@ pub async fn subscribe(
     if let Some(l) = last {
         exec(
             &state.db.write,
-            "INSERT INTO messages (conversation_id, role, content, status, model, charged, kind, run_id, created_at)
-             VALUES (?, 'assistant', ?, 'done', ?, 0, 'result', ?, ?)",
+            "INSERT INTO messages (conversation_id, role, content, status, model, charged, kind, run_id, private_use, created_at)
+             VALUES (?, 'assistant', ?, 'done', ?, 0, 'result', ?, '', ?)",
             vec![conv.into(), l.content.into(), l.model.into(), l.id.into(), sql::now().into()],
         )
         .await?;
