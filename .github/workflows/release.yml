@@ -185,12 +185,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # 有升级签名时各平台都会上传片段；没有签名时不下载，下一步跳过。
+      # 和各平台构建用同一个判断：私钥和公钥都设了才算开启升级签名，这时各平台都会上传片段。
       - name: 是否有升级签名
         id: signing
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: echo "enabled=$([ -n "$KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: echo "enabled=$([ -n "$KEY" ] && [ -n "$PUBKEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         if: steps.signing.outputs.enabled == 'true'
         with:
@@ -208,7 +209,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+          if [ "${{ steps.signing.outputs.enabled }}" != true ]; then
             echo "::warning::没有升级签名，跳过 latest.json 与 policy.json；已安装的客户端不会收到这个版本的升级提示"
             exit 0
           fi

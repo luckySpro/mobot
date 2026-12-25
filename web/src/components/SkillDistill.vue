@@ -54,6 +54,7 @@ watch(
     if (!ready) return
     replay.value = null
     replaySeq++
+    replaying.value = false
   },
   { flush: 'sync' },
 )
@@ -71,9 +72,9 @@ async function runReplay() {
     const r = await post<SkillTrialResult>('/skills/replay', { name: d.name, body: d.body, input: d.sample_input })
     if (n === replaySeq) replay.value = r
   } catch (e) {
-    err.value = errText(e, tr('回放失败'))
+    if (n === replaySeq) err.value = errText(e, tr('回放失败'))
   } finally {
-    replaying.value = false
+    if (n === replaySeq) replaying.value = false
   }
 }
 
